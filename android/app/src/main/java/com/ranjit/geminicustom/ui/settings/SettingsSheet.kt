@@ -114,13 +114,23 @@ private enum class SettingsRoute(val title: String) {
 @Composable
 fun SettingsScreen(
     vm: MainViewModel,
+    initialRoute: String? = null,
     onOpenNotebook: () -> Unit,
     onBack: () -> Unit,
 ) {
     val palette = LocalGcPalette.current
     val prefs by vm.prefs.collectAsState()
     val otaPhase by vm.otaPhase.collectAsState()
-    var route by remember { mutableStateOf(SettingsRoute.ROOT) }
+    var route by remember(initialRoute) {
+        mutableStateOf(
+            when (initialRoute) {
+                "usage" -> SettingsRoute.USAGE
+                "account" -> SettingsRoute.ACCOUNT
+                "voice" -> SettingsRoute.VOICE
+                else -> SettingsRoute.ROOT
+            }
+        )
+    }
 
     LaunchedEffect(Unit) {
         vm.refreshAuthStatus()
@@ -489,82 +499,130 @@ private fun ManageAccountSection(vm: MainViewModel) {
             }
         }
 
-        // Google AI Pro & Antigravity Subscription Card
+        // Google Gemini Direct API — Separate AI Studio Quota + Native Gemini 3.8 TTS Voices (Multi-Email Profiles)
+        var newProfileEmail by remember { mutableStateOf("") }
+        var newProfileKey by remember { mutableStateOf("") }
+        var showAddProfile by remember { mutableStateOf(false) }
         SettingsGroupCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val gSub = status?.googleSub
-                val gEmail = gSub?.accountEmail?.ifBlank { "" } ?: ""
+                val gApi = status?.googleApi
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Google AI Pro · Antigravity", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                        if (gEmail.isNotBlank()) {
-                            Text(gEmail, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                        }
+                        Text("Gemini Direct API (AI Studio)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                    Text("Separate from laptop Antigravity + unlocks Gemini 3.8 TTS", style = MaterialTheme.typography.labelSmall, color = palette.accentGemini)
                     }
-                    StatusPill(gSub?.authenticated == true)
+                    StatusPill(gApi?.authenticated == true, labelTrue = "Active", labelFalse = "Unset")
                 }
                 Text(
-                    "Shared Google AI Pro / Antigravity Plan — Antigravity (agy) uses your existing Google AI Pro/Ultra subscription directly (\$0 extra API billing), unlocking Neon High, Carbon, Helium, Hydrogen, and Claude 5.5.",
+                    "Connect a Google AI Studio key per Gmail account. Runs standalone from your phone over 5G/Wi-Fi (zero laptop Antigravity dependency) and unlocks authentic Google Gemini 3.8 Flash TTS voices.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                 )
-                if (!gSub?.quotaSummary.isNullOrBlank()) {
-                    Text(
-                        gSub?.quotaSummary ?: "",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.accentGemini,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.surfaceBubble)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
-                }
-                Button(
-                    onClick = {
-                        vm.startGoogleOAuthLogin(openOnHost = false) { url ->
-                            openChromeCustomTab(context, url)
+                val profiles = gApi?.profiles.orEmpty()
+                if (profiles.isNotEmpty()) {
+                    profiles.forEach { prof ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (prof.active) palette.brandBlue.copy(alpha = 0.18f) else palette.surfaceBubble)
+                                .clickable { if (!prof.active) vm.activateGeminiKeyProfile(prof.email) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(prof.email, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                                Text(prof.maskedKey, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                            }
+                            if (prof.active) {
+                                Icon(Icons.Rounded.CheckCircle, null, tint = palette.brandBlue, modifier = Modifier.size(18.dp))
+                            } else {
+                                Text("Use", style = MaterialTheme.typography.labelSmall, color = palette.brandBlue)
+                            }
                         }
-                    },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { openChromeCustomTab(context, gApi?.keyUrl ?: "https://aistudio.google.com/app/apikey") },
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Get AI Studio Key ↗", maxLines = 1) }
+                    Button(
+                        onClick = { showAddProfile = !showAddProfile },
+                        shape = RoundedCornerShape(20.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (showAddProfile) "Cancel" else "Add Email Key") }
+                }
+                if (showAddProfile) {
+                    FlatTonalTextField(
+                        value = newProfileEmail,
+                        onValueChange = { newProfileEmail = it },
+                        placeholder = "Gmail label (e.g. officialranjitbarnala@gmail.com)",
+                    )
+                    FlatTonalTextField(
+                        value = newProfileKey,
+                        onValueChange = { newProfileKey = it },
+                        placeholder = "Paste Google AI Studio API key (AIza…)",
+                        isPassword = true,
+                    )
+                    Button(
+                        onClick = {
+                            vm.addGeminiKeyProfile(newProfileEmail, newProfileKey)
+                            newProfileEmail = ""
+                            newProfileKey = ""
+                            showAddProfile = false
+                        },
+                        enabled = newProfileEmail.contains("@") && newProfileKey.isNotBlank() && !busy,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                    ) { Text("Save & Activate Email Key") }
+                }
+            }
+        }
+
+        // Gemini Browser Session & Official App (Detached from Laptop Antigravity)
+        SettingsGroupCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Gemini App & Browser Session", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                Text(
+                    "Detached from laptop Antigravity login. Open your signed-in Gemini web session or official Gemini app directly using your consumer Google AI Pro quota.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(if (gSub?.authenticated == true) "Switch Google Account" else "Sign in with Google", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium))
+                    Button(
+                        onClick = { openChromeCustomTab(context, "https://gemini.google.com/app") },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
+                        modifier = Modifier.weight(1f).height(46.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Gemini Web", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { openChromeCustomTab(context, "https://gemini.google.com/usage") },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.weight(1f).height(46.dp),
+                    ) {
+                        Text("Live Limits", color = palette.textPrimary, maxLines = 1)
+                    }
                 }
                 OutlinedButton(
-                    onClick = { vm.startGoogleOAuthLogin(openOnHost = true) {} },
-                    enabled = !busy,
+                    onClick = {
+                        val launch = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.bard")
+                        if (launch != null) context.startActivity(launch) else openChromeCustomTab(context, "https://gemini.google.com/app")
+                    },
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth().height(44.dp),
                 ) {
-                    Text("Open Login on Windows PC", color = palette.textPrimary)
-                }
-                if (googleAuth != null) {
-                    if (!googleAuth?.loginUrl.isNullOrBlank()) {
-                        OutlinedButton(
-                            onClick = { openChromeCustomTab(context, googleAuth!!.loginUrl) },
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Re-open Google Login Page")
-                        }
-                    }
-                    FlatTonalTextField(
-                        value = googleCode,
-                        onValueChange = { googleCode = it },
-                        placeholder = "Paste OAuth verification code",
-                    )
-                    Button(
-                        onClick = { vm.submitGoogleOAuthCode(googleCode); googleCode = "" },
-                        enabled = googleCode.isNotBlank() && !busy,
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceBubble, contentColor = palette.textPrimary),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Verify Code") }
+                    Text("Open Official Gemini App", color = palette.textPrimary)
                 }
             }
         }
@@ -825,17 +883,92 @@ private fun ApiKeyRow(
 
 @Composable
 private fun UsageLimitsSection(vm: MainViewModel) {
+    val context = LocalContext.current
     val palette = LocalGcPalette.current
     val prefs by vm.prefs.collectAsState()
     val vaultFiles by vm.vaultFiles.collectAsState()
+    val usage by vm.usageLimits.collectAsState()
+    val status by vm.authStatus.collectAsState()
     val totalVaultTokens = vaultFiles.sumOf { it.tokenCount }
 
+    LaunchedEffect(Unit) {
+        vm.refreshUsageLimits(force = true)
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        // Official Consumer Gemini App Usage Card (Google AI Pro browser/app quota — detached from Antigravity)
+        SettingsGroupCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Gemini App Limits", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                Text(
+                    "Your Google AI Pro 5-hour & weekly allowance directly from gemini.google.com/usage. Completely detached from your laptop's Antigravity login.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = { openChromeCustomTab(context, "https://gemini.google.com/usage") },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
+                        modifier = Modifier.weight(1f).height(46.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Check live limits", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = { openChromeCustomTab(context, "https://gemini.google.com/app") },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.height(46.dp),
+                    ) {
+                        Text("Gemini Web", color = palette.textPrimary, maxLines = 1)
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val launch = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.bard")
+                        if (launch != null) {
+                            context.startActivity(launch)
+                        } else {
+                            openChromeCustomTab(context, "https://gemini.google.com/app")
+                        }
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                ) {
+                    Text("Open Official Gemini App", color = palette.textPrimary, maxLines = 1)
+                }
+            }
+        }
+
+        // Separate Quota Pools Status
+        SettingsGroupCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Standalone Quota Pools", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                Text(
+                    "Antigravity CLI is detached. Switching your laptop's Antigravity account will never affect this app.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Google AI Studio API", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                    StatusPill(status?.googleApi?.authenticated == true || prefs.localGeminiKey.isNotBlank(), labelTrue = "Active (Standalone)", labelFalse = "Unset")
+                }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("ChatGPT Plus / Pro (Codex)", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                    StatusPill(status?.openaiSub?.authenticated == true, labelTrue = "Active (Separate)", labelFalse = "Unset")
+                }
+            }
+        }
+
         SettingsGroupCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Context Memory Density", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                 Text(
-                    "Feed maximum verbatim history and full Memory Vault dossiers instead of lossy bullet summaries. Turn #1 Genesis stays locked in every preset.",
+                    "Feed maximum verbatim history and full Memory Vault dossiers instead of lossy bullet summaries.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                 )
@@ -1151,11 +1284,16 @@ private fun VoiceSection(vm: MainViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SettingsGroupCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Studio Neural Voice", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                Text("Official Gemini & Antigravity Voices", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                val hasDirectKey = prefs.localGeminiKey.isNotBlank()
                 Text(
-                    "Natural 24kHz multilingual neural speech (never robotic system TTS). Pick the voice you prefer.",
+                    if (hasDirectKey) {
+                        "Native Google Gemini 3.8 Flash TTS is active (Puck, Kore, Fola, Aoede, Charon, Sulafat, Fenrir, Despina, Achird, Gacrux)."
+                    } else {
+                        "Using 24kHz neural voice bridge. Add a free Google AI Studio key in Manage account for 100% native Gemini 3.8 Flash TTS voices."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary,
+                    color = if (hasDirectKey) palette.accentSage else palette.textSecondary,
                 )
                 voices.forEach { v ->
                     val sel = prefs.voiceId == v.id
@@ -1373,6 +1511,17 @@ private fun DeviceControlsAndOtaSection(vm: MainViewModel) {
                     )
                 }
                 CardDivider()
+                val adbSt by vm.adbStatus.collectAsState()
+                LaunchedEffect(Unit) { vm.refreshAdbStatus() }
+                val firstDev = adbSt?.devices?.firstOrNull()
+                if (firstDev != null) {
+                    val usbMsg = when (firstDev.state) {
+                        "device" -> "USB Auto-Install Armed · ${firstDev.model.ifBlank { firstDev.serial }} (ready)"
+                        "unauthorized" -> "USB phone detected (${firstDev.serial}) — tap 'Allow USB debugging' on phone for direct auto-reinstall."
+                        else -> "USB device ${firstDev.serial}: ${firstDev.state}"
+                    }
+                    Text(usbMsg, style = MaterialTheme.typography.labelSmall, color = if (firstDev.state == "device") palette.accentSage else palette.accentGemini)
+                }
                 Text(healthText, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                 Text("Offline outbox queue: $outboxCount pending", style = MaterialTheme.typography.labelSmall, color = if (outboxCount > 0) palette.accentGemini else palette.textMuted)
             }

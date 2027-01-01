@@ -10,6 +10,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from app.core.adb_auto_installer import (
+    find_latest_release_apk,
+    inspect_adb_devices,
+    install_latest_apk_on_device,
+)
 from app.config import WORKSPACE_ROOT, settings
 
 router = APIRouter(prefix="/v1/ota", tags=["ota"])
@@ -202,3 +207,20 @@ async def ota_download() -> FileResponse:
         filename=asset_name or apk_path.name,
         headers={"Content-Length": str(size_bytes)},
     )
+
+
+@router.get("/adb-status")
+async def ota_adb_status() -> dict[str, Any]:
+    apk_path, latest_ver, latest_code = find_latest_release_apk()
+    devices = await inspect_adb_devices()
+    return {
+        "latest_version": latest_ver,
+        "latest_version_code": latest_code,
+        "apk_exists": apk_path is not None,
+        "devices": devices,
+    }
+
+
+@router.post("/adb-install")
+async def ota_adb_install(serial: str | None = None, force: bool = False) -> dict[str, Any]:
+    return await install_latest_apk_on_device(serial=serial, force=force)

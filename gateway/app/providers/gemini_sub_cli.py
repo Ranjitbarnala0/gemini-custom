@@ -2,39 +2,69 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 from typing import AsyncIterator
 
 from app.config import build_cli_argv, resolve_cli_exe, settings
 from app.memory.context_compiler import CompiledContext
 from app.providers.base import ProviderAdapter, ProviderEvent
+from app.providers.thinking_parser import ThinkingStreamSplitter
 
-
-_AGY_MODEL_ALIASES: dict[str, str | None] = {
-    "default": None,
-    "gemini-sub-default": None,
-    "agy-default": None,
-    "gemini-4-neon": "gemini-4-neon-high",
-    "gemini-4-carbon": "gemini-4-carbon-high",
-    "gemini-helium": "gemini-helium-high",
-    "gemini-4-hydrogen": "gemini-4-hydrogen-high",
+_EFFORT_SUFFIXES = ("-xhigh", "-high", "-medium", "-low")
+_BASE_FAMILY_ALIASES = {
+    "default": "gemini-4-neon",
+    "gemini-sub-default": "gemini-4-neon",
+    "agy-default": "gemini-4-neon",
+    "gemini-4-neon": "gemini-4-neon",
+    "gemini-4-carbon": "gemini-4-carbon",
+    "gemini-helium": "gemini-helium",
+    "gemini-4-hydrogen": "gemini-4-hydrogen",
+    "claude-opus-5-5": "claude-opus-5-5",
+    "claude-sonnet-5-5": "claude-sonnet-5-5",
+    "gemini-pro-orchestrator-neon": "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator": "gemini-pro-orchestrator",
 }
+_NO_XHIGH_FAMILIES = {"gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"}
+_UNSUFFIXED_SLUGS = {"gemini-pro-orchestrator-neon", "gemini-pro-orchestrator"}
+
+
+def _resolve_agy_model_and_effort(model: str, effort: str = "high") -> tuple[str | None, str]:
+    clean_model = (model or "").strip().lower()
+    clean_effort = (effort or "high").strip().lower()
+    if clean_effort not in {"none", "low", "medium", "high", "xhigh"}:
+        clean_effort = "high"
+
+    if not clean_model:
+        base = "gemini-4-neon"
+    elif clean_model in _BASE_FAMILY_ALIASES:
+        base = _BASE_FAMILY_ALIASES[clean_model]
+    else:
+        # Strip any explicit suffix so the user's Reasoning Effort pill always wins
+        base = clean_model
+        for suf in _EFFORT_SUFFIXES:
+            if base.endswith(suf):
+                base = base[: -len(suf)]
+                break
+        base = _BASE_FAMILY_ALIASES.get(base, base)
+
+    if base in _UNSUFFIXED_SLUGS:
+        eff_flag = "low" if clean_effort == "none" else clean_effort
+        return base, eff_flag
+
+    if clean_effort == "none":
+        return f"{base}-low", "none"
+    if clean_effort == "xhigh" and base in _NO_XHIGH_FAMILIES:
+        return f"{base}-high", "high"
+    return f"{base}-{clean_effort}", clean_effort
 
 
 def _normalize_agy_model(model: str) -> str | None:
-    clean = (model or "").strip().lower()
-    if not clean:
-        return None
-    if clean in _AGY_MODEL_ALIASES:
-        return _AGY_MODEL_ALIASES[clean]
-    return model.strip()
+    slug, _ = _resolve_agy_model_and_effort(model, "high")
+    return slug
 
 
 class GeminiSubCliAdapter(ProviderAdapter):
-    """Official Google Subscription CLI adapter:
-    - Primary: Official Google Antigravity CLI (`agy -p ... --output-format stream-json`, OAuth subscription)
-    - Fallback: Official `@google/gemini-cli` (`--skip-trust`, when GEMINI_API_KEY/GCP project is configured)
-    Zero cookie scraping, zero undocumented RPCs.
+    """Official Google Antigravity CLI subscription adapter (`agy -p ... --model ... --effort ... --output-format stream-json`).
+    Streams live `<thinking>...</thinking>` steps as `thought.delta` events plus exact thinking token/duration metrics.
     """
 
     provider_id = "google-sub"
@@ -69,10 +99,12 @@ class GeminiSubCliAdapter(ProviderAdapter):
         model: str,
         conversation_id: str,
         previous_interaction_id: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[ProviderEvent]:
+        effort = reasoning_effort or getattr(compiled, "reasoning_effort", "high") or "high"
         agy = self._agy_binary()
         if agy:
-            async for evt in self._stream_agy(agy, compiled, model):
+            async for evt in self._stream_agy(agy, compiled, model, effort):
                 yield evt
             return
 
@@ -84,65 +116,26 @@ class GeminiSubCliAdapter(ProviderAdapter):
             )
             return
 
-        cmd = [gem, "--skip-trust", "--output-format", "stream-json"]
-        if model and model not in {"default", "gemini-sub-default"}:
-            cmd.extend(["-m", model])
-        cmd.extend(["-p", "Respond to the full compiled context provided on stdin."])
-
-        proc = await asyncio.create_subprocess_exec(
-            *build_cli_argv(cmd[0], cmd[1:]),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        yield ProviderEvent(
+            "error",
+            {"message": "Google deprecated individual OAuth in `@google/gemini-cli`. Use Antigravity CLI (`agy`) or add a Google AI Studio API key."},
         )
-        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-        try:
-            proc.stdin.write(compiled.flat_prompt.encode("utf-8"))
-            await proc.stdin.drain()
-            proc.stdin.close()
-            emitted = False
-            while True:
-                line_bytes = await proc.stdout.readline()
-                if not line_bytes:
-                    break
-                line = line_bytes.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    evt = json.loads(line)
-                    etype = evt.get("type") or evt.get("event")
-                    if etype in {"message", "delta", "content"} and evt.get("role", "assistant") == "assistant":
-                        text = evt.get("content") or evt.get("text") or evt.get("delta") or ""
-                        if isinstance(text, str) and text:
-                            emitted = True
-                            yield ProviderEvent("text.delta", {"delta": text})
-                    elif etype in {"result", "done"} and not emitted:
-                        text = evt.get("response") or evt.get("text") or ""
-                        if isinstance(text, str) and text:
-                            emitted = True
-                            yield ProviderEvent("text.delta", {"delta": text})
-                except json.JSONDecodeError:
-                    emitted = True
-                    yield ProviderEvent("text.delta", {"delta": line + "\n"})
-            rc = await proc.wait()
-            if rc != 0 and not emitted:
-                err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
-                yield ProviderEvent("error", {"message": err_txt or f"CLI exited with code {rc}."})
-        finally:
-            if proc.returncode is None:
-                proc.terminate()
 
     async def _stream_agy(
         self,
         exe: str,
         compiled: CompiledContext,
         model: str,
+        effort: str,
     ) -> AsyncIterator[ProviderEvent]:
+        resolved_model, resolved_effort = _resolve_agy_model_and_effort(model, effort)
         cmd = [exe, "--output-format", "stream-json"]
-        resolved_model = _normalize_agy_model(model)
         if resolved_model:
             cmd.extend(["--model", resolved_model])
-        # Pass prompt concisely via -p using stdin content or bounded prompt argument
+        # Newer `agy` rejects `--effort` when the model slug already encodes an effort suffix
+        has_effort_suffix = bool(resolved_model) and resolved_model.endswith(_EFFORT_SUFFIXES)
+        if resolved_effort and not has_effort_suffix:
+            cmd.extend(["--effort", resolved_effort])
         cmd.extend(["-p", compiled.flat_prompt[:28000]])
 
         proc = await asyncio.create_subprocess_exec(
@@ -153,6 +146,7 @@ class GeminiSubCliAdapter(ProviderAdapter):
         )
         assert proc.stdout is not None and proc.stderr is not None
 
+        splitter = ThinkingStreamSplitter()
         emitted = False
         try:
             while True:
@@ -165,26 +159,62 @@ class GeminiSubCliAdapter(ProviderAdapter):
                 try:
                     evt = json.loads(line)
                 except json.JSONDecodeError:
-                    emitted = True
-                    yield ProviderEvent("text.delta", {"delta": line + "\n"})
+                    for kind, part in splitter.feed(line + "\n"):
+                        emitted = True
+                        yield ProviderEvent("thought.delta" if kind == "thought" else "text.delta", {"text": part} if kind == "thought" else {"delta": part})
                     continue
 
                 etype = evt.get("event") or evt.get("type")
                 if etype == "step_update":
                     upd = evt.get("step_update") or {}
+                    # Handle any structured thought field if CLI exposes one
+                    thought_txt = upd.get("thought_delta") or upd.get("thinking_delta") or ""
+                    if isinstance(thought_txt, str) and thought_txt:
+                        yield ProviderEvent("thought.delta", {"text": thought_txt})
                     delta = upd.get("text_delta") or ""
                     if isinstance(delta, str) and delta:
-                        emitted = True
-                        yield ProviderEvent("text.delta", {"delta": delta})
+                        for kind, part in splitter.feed(delta):
+                            emitted = True
+                            yield ProviderEvent(
+                                "thought.delta" if kind == "thought" else "text.delta",
+                                {"text": part} if kind == "thought" else {"delta": part},
+                            )
+                    if upd.get("state") == "DONE" and upd.get("usage"):
+                        yield ProviderEvent(
+                            "meta",
+                            {
+                                "usage": upd.get("usage"),
+                                "duration_seconds": upd.get("duration_seconds"),
+                            },
+                        )
                 elif etype == "result":
                     res = evt.get("result") or {}
                     if res.get("status") == "ERROR" and res.get("error"):
                         yield ProviderEvent("error", {"message": str(res["error"])})
                         return
+                    if res.get("usage"):
+                        yield ProviderEvent(
+                            "meta",
+                            {
+                                "usage": res.get("usage"),
+                                "duration_seconds": res.get("duration_seconds"),
+                            },
+                        )
                     resp_text = res.get("response") or ""
                     if isinstance(resp_text, str) and resp_text and not emitted:
-                        emitted = True
-                        yield ProviderEvent("text.delta", {"delta": resp_text})
+                        for kind, part in splitter.feed(resp_text):
+                            emitted = True
+                            yield ProviderEvent(
+                                "thought.delta" if kind == "thought" else "text.delta",
+                                {"text": part} if kind == "thought" else {"delta": part},
+                            )
+
+            for kind, part in splitter.flush():
+                emitted = True
+                yield ProviderEvent(
+                    "thought.delta" if kind == "thought" else "text.delta",
+                    {"text": part} if kind == "thought" else {"delta": part},
+                )
 
             rc = await proc.wait()
             if rc != 0 and not emitted:
@@ -193,7 +223,7 @@ class GeminiSubCliAdapter(ProviderAdapter):
                     "error",
                     {
                         "message": err_txt
-                        or "Not signed in to Google Antigravity CLI yet. Open Settings → Manage account → Sign in with Google."
+                        or "Not signed in to Google Antigravity CLI yet. Open Settings → Manage account → Switch Google Email."
                     },
                 )
         finally:

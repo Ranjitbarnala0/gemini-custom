@@ -14,8 +14,8 @@ private val Context.gcDataStore by preferencesDataStore(name = "gemini_custom_pr
 data class AppPrefs(
     val gatewayUrl: String = "http://192.168.1.176:8400",
     val bearerToken: String = "",
-    val defaultProvider: String = "google-sub",
-    val defaultModel: String = "agy-default",
+    val defaultProvider: String = "google",
+    val defaultModel: String = "gemini-4-carbon",
     val defaultTemperament: String = "kindred",
     val defaultDensityPreset: String = "dense_600k",
     val themeMode: String = "pure_black",
@@ -28,7 +28,8 @@ data class AppPrefs(
     val notificationsEnabled: Boolean = true,
     val autoSpeakReplies: Boolean = false,
     val voiceSpeed: Float = 1.0f,
-    val voiceId: String = "andrew",
+    val voiceId: String = "puck",
+    val reasoningEffort: String = "high",
     val autoDownloadUpdates: Boolean = true,
     // Optional local API keys powering standalone direct-on-phone 5G chat when away from Gateway
     val localGeminiKey: String = "",
@@ -55,6 +56,7 @@ class SettingsStore(private val context: Context) {
         val AUTO_SPEAK = booleanPreferencesKey("auto_speak_replies")
         val VOICE_SPEED = floatPreferencesKey("voice_speed")
         val VOICE_ID = stringPreferencesKey("voice_id")
+        val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
         val LOCAL_GEMINI_KEY = stringPreferencesKey("local_gemini_key")
         val LOCAL_OPENAI_KEY = stringPreferencesKey("local_openai_key")
@@ -72,8 +74,9 @@ class SettingsStore(private val context: Context) {
         AppPrefs(
             gatewayUrl = resolvedUrl,
             bearerToken = p[Keys.BEARER_TOKEN] ?: "",
-            defaultProvider = p[Keys.PROVIDER] ?: "google-sub",
-            defaultModel = p[Keys.MODEL] ?: "agy-default",
+            // Auto-migrate away from detached Antigravity (`google-sub`) provider
+            defaultProvider = (p[Keys.PROVIDER] ?: "google").let { if (it == "google-sub") "google" else it },
+            defaultModel = (p[Keys.MODEL] ?: "gemini-4-carbon").let { if (it == "agy-default" || it == "gemini-sub-default") "gemini-4-carbon" else it },
             defaultTemperament = p[Keys.TEMPERAMENT] ?: "kindred",
             defaultDensityPreset = p[Keys.PRESET] ?: "dense_600k",
             themeMode = p[Keys.THEME] ?: "pure_black",
@@ -86,7 +89,16 @@ class SettingsStore(private val context: Context) {
             notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
             autoSpeakReplies = p[Keys.AUTO_SPEAK] ?: false,
             voiceSpeed = p[Keys.VOICE_SPEED] ?: 1.0f,
-            voiceId = p[Keys.VOICE_ID] ?: "andrew",
+            voiceId = when (val raw = p[Keys.VOICE_ID]) {
+                null, "", "andrew" -> "puck"
+                "ava" -> "kore"
+                "brian" -> "charon"
+                "emma" -> "fola"
+                "sonia" -> "sulafat"
+                "neerja" -> "achird"
+                else -> raw
+            },
+            reasoningEffort = p[Keys.REASONING_EFFORT] ?: "high",
             autoDownloadUpdates = p[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
             localGeminiKey = p[Keys.LOCAL_GEMINI_KEY] ?: "",
             localOpenAiKey = p[Keys.LOCAL_OPENAI_KEY] ?: "",
@@ -135,6 +147,11 @@ class SettingsStore(private val context: Context) {
             it[Keys.VOICE_SPEED] = speed.coerceIn(0.75f, 2.5f)
             if (!voiceId.isNullOrBlank()) it[Keys.VOICE_ID] = voiceId
         }
+    }
+
+    suspend fun updateReasoningEffort(effort: String) {
+        val clean = effort.trim().lowercase().let { if (it in setOf("none", "low", "medium", "high", "xhigh")) it else "high" }
+        context.gcDataStore.edit { it[Keys.REASONING_EFFORT] = clean }
     }
 
     suspend fun updateAutoDownloadUpdates(enabled: Boolean) {

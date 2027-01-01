@@ -11,6 +11,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.ranjit.geminicustom.data.remote.DirectProviderClient
 import com.ranjit.geminicustom.data.remote.GatewayApiClient
 import com.ranjit.geminicustom.domain.voice.SpokenAstMapper
 import kotlinx.coroutines.CoroutineScope
@@ -36,8 +37,8 @@ data class AudioPlayerState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val speed: Float = 1.0f,
-    val voiceId: String = "andrew",
-    val engineLabel: String = "Studio Neural",
+    val voiceId: String = "puck",
+    val engineLabel: String = "Gemini Voice",
     val error: String? = null,
 ) {
     val isActive: Boolean get() = activeNodeId != null && (isLoading || isPlaying || isPaused)
@@ -63,12 +64,16 @@ class VoiceAudioController(
     private var tickerJob: Job? = null
     private var localTts: TextToSpeech? = null
     private var ttsReady = false
+    private val directClient = DirectProviderClient()
 
     private val _state = MutableStateFlow(AudioPlayerState())
     val state: StateFlow<AudioPlayerState> = _state.asStateFlow()
 
     init {
-        localTts = TextToSpeech(context.applicationContext) { status ->
+        // Purge legacy robotic pre-v2.4 chunks cache
+        runCatching { File(context.cacheDir, "tts_chunks").takeIf { it.exists() }?.deleteRecursively() }
+        // Explicitly prefer Google Speech Services ("com.google.android.tts") over vendor robotic engines
+        val initListener = TextToSpeech.OnInitListener { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
                 runCatching {
@@ -80,6 +85,11 @@ class VoiceAudioController(
                     if (bestVoice != null) localTts?.voice = bestVoice
                 }
             }
+        }
+        localTts = runCatching {
+            TextToSpeech(context.applicationContext, initListener, "com.google.android.tts")
+        }.getOrElse {
+            TextToSpeech(context.applicationContext, initListener)
         }
     }
 
@@ -166,6 +176,7 @@ class VoiceAudioController(
         temperamentId: String,
         voiceId: String = _state.value.voiceId,
         clipTitle: String = "Full response",
+        localGeminiKey: String = "",
     ) {
         val text = if (startChunk > 0) {
             val chunks = SpokenAstMapper.mapToChunks(markdown)
@@ -181,7 +192,20 @@ class VoiceAudioController(
             bearerToken = bearerToken,
             temperamentId = temperamentId,
             voiceId = voiceId,
+            localGeminiKey = localGeminiKey,
         )
+    }
+
+    private fun toGeminiVoiceName(voiceId: String): String = when (voiceId.lowercase()) {
+        "kore", "ava" -> "Kore"
+        "fola", "aoede", "emma" -> "Aoede"
+        "charon", "brian" -> "Charon"
+        "sulafat", "sonia" -> "Sulafat"
+        "fenrir" -> "Fenrir"
+        "despina" -> "Despina"
+        "achird", "neerja" -> "Achird"
+        "gacrux" -> "Gacrux"
+        else -> "Puck"
     }
 
     fun playText(
@@ -192,6 +216,7 @@ class VoiceAudioController(
         bearerToken: String,
         temperamentId: String,
         voiceId: String = _state.value.voiceId,
+        localGeminiKey: String = "",
     ) {
         val clean = SpokenAstMapper.cleanForSpeech(rawText)
         if (clean.isBlank()) return
@@ -215,13 +240,34 @@ class VoiceAudioController(
 
         loadJob = mainScope.launch {
             val cached = withContext(Dispatchers.IO) {
-                val dir = File(context.cacheDir, "tts_neural").apply { mkdirs() }
-                val key = sha1("${voiceId}_${temperamentId}_$clean").take(24)
+                val dir = File(context.cacheDir, "tts_v24").apply { mkdirs() }
+                val gVoice = toGeminiVoiceName(voiceId)
+                val key = sha1("v24_${voiceId}_${gVoice}_$clean").take(24)
                 val mp3 = File(dir, "$key.mp3")
                 val wav = File(dir, "$key.wav")
                 when {
-                    mp3.exists() && mp3.length() > 256 -> mp3 to "Studio Neural"
-                    wav.exists() && wav.length() > 44 -> wav to "Gemini Neural"
+                    localGeminiKey.isNotBlank() && wav.exists() && wav.length() > 44 -> wav to "Gemini 3.8 TTS ($gVoice)"
+                    mp3.exists() && mp3.length() > 256 -> mp3 to "Gemini Voice ($gVoice)"
+                    wav.exists() && wav.length() > 44 -> wav to "Gemini 3.8 TTS ($gVoice)"
+                    // Path 1: Direct official Google Gemini 3.8 Flash TTS when API key is configured on phone
+                    localGeminiKey.isNotBlank() -> {
+                        val directWav = directClient.synthesizeDirectGeminiTts(localGeminiKey, clean, gVoice).getOrNull()
+                        if (directWav != null && directWav.size > 44) {
+                            wav.writeBytes(directWav)
+                            wav to "Gemini 3.8 TTS ($gVoice)"
+                        } else if (gatewayUrl.isNotBlank() && bearerToken.isNotBlank()) {
+                            val fetched = api.synthesizeTtsAudio(gatewayUrl, bearerToken, clean, temperamentId, voiceId).getOrNull()
+                            if (fetched != null && fetched.first.size > 256) {
+                                val (bytes, ctype) = fetched
+                                val isWav = ctype.contains("wav", ignoreCase = true) ||
+                                    (bytes.size >= 4 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte())
+                                val target = if (isWav) wav else mp3
+                                target.writeBytes(bytes)
+                                target to (if (isWav) "Gemini 3.8 TTS ($gVoice)" else "Neural Voice ($gVoice)")
+                            } else null
+                        } else null
+                    }
+                    // Path 2: Gateway official Gemini 3.8 TTS or zero-key neural stream
                     gatewayUrl.isNotBlank() && bearerToken.isNotBlank() -> {
                         val fetched = api.synthesizeTtsAudio(gatewayUrl, bearerToken, clean, temperamentId, voiceId).getOrNull()
                         if (fetched != null && fetched.first.size > 256) {
@@ -230,7 +276,7 @@ class VoiceAudioController(
                                 (bytes.size >= 4 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte())
                             val target = if (isWav) wav else mp3
                             target.writeBytes(bytes)
-                            target to (if (isWav) "Gemini Neural" else "Studio Neural")
+                            target to (if (isWav) "Gemini 3.8 TTS ($gVoice)" else "Neural Voice ($gVoice)")
                         } else {
                             null
                         }

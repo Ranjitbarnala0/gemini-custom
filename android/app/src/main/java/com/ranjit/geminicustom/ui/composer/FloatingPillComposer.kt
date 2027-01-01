@@ -20,9 +20,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalView
+import com.ranjit.geminicustom.ui.theme.Haptics
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +60,8 @@ fun FloatingPillComposer(
     draftText: String,
     attachedLabels: List<String>,
     isStreaming: Boolean,
+    reasoningEffort: String = "high",
+    onReasoningEffortChange: (String) -> Unit = {},
     onDraftChange: (String) -> Unit,
     onOpenMediaPicker: () -> Unit,
     onRemoveAttachment: (Int) -> Unit,
@@ -61,6 +72,8 @@ fun FloatingPillComposer(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalGcPalette.current
+    val view = LocalView.current
+    var showEffortBar by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -68,6 +81,73 @@ fun FloatingPillComposer(
             .padding(horizontal = PdfSpacing.ScreenHorizontal, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // Compact Reasoning Effort selector strip above composer pill
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (!showEffortBar) {
+                val effortLabel = when (reasoningEffort.lowercase()) {
+                    "none" -> "Fast"
+                    "low" -> "Low thinking"
+                    "medium" -> "Medium thinking"
+                    "xhigh" -> "Max thinking"
+                    else -> "High thinking"
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.surfaceCard)
+                        .clickable {
+                            Haptics.segment(view)
+                            showEffortBar = true
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        if (reasoningEffort == "none") Icons.Rounded.Bolt else Icons.Rounded.AutoAwesome,
+                        contentDescription = "Reasoning effort",
+                        tint = palette.brandBlue,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        effortLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = palette.textPrimary,
+                    )
+                }
+            } else {
+                listOf(
+                    "none" to "Fast",
+                    "low" to "Low",
+                    "medium" to "Medium",
+                    "high" to "High",
+                    "xhigh" to "Max",
+                ).forEach { (id, label) ->
+                    val sel = reasoningEffort.equals(id, ignoreCase = true)
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal),
+                        color = if (sel) Color.White else palette.textSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (sel) palette.brandBlue else palette.surfaceCard)
+                            .clickable {
+                                Haptics.segment(view)
+                                onReasoningEffortChange(id)
+                                showEffortBar = false
+                            }
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+
         if (attachedLabels.isNotEmpty()) {
             Row(
                 modifier = Modifier

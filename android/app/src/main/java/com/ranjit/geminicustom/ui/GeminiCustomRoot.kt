@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,6 +41,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -47,6 +51,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -181,6 +186,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
         val clipboard = LocalClipboardManager.current
 
         var screen by remember { mutableStateOf(RootScreen.CHAT) }
+        var settingsInitialRoute by remember { mutableStateOf<String?>(null) }
         var showSearch by remember { mutableStateOf(false) }
         var searchQuery by remember { mutableStateOf("") }
         var searchFilter by remember { mutableStateOf(ChatSearchFilter.ALL) }
@@ -429,6 +435,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                             temperamentId = activeTemp,
                                             voiceId = prefs.voiceId,
                                             clipTitle = "Full response",
+                                            localGeminiKey = prefs.localGeminiKey,
                                         )
                                     },
                                 )
@@ -695,7 +702,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                         }
                                     }
                                 } else {
-                                    // Assistant Header Row: Sparkle left + BIG 42.dp right-aligned Speaker button
+                                    // Assistant Header Row: Sparkle left + prominent right-aligned "Listen" pill
                                     val blocks = IncrementalMarkdownParser.parse(node.id, node.contentMd)
                                     val isAudioForNode = audioState.activeNodeId == node.id && audioState.isActive
                                     item(key = "${node.id}:hdr", contentType = "ast_header") {
@@ -703,7 +710,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = PdfSpacing.ReplyHorizontal)
-                                                .padding(top = 10.dp, bottom = 2.dp),
+                                                .padding(top = 12.dp, bottom = 4.dp),
                                             verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             Row(
@@ -718,10 +725,10 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                 )
                                                 Spacer(Modifier.weight(1f))
                                                 if (node.contentMd.isNotBlank()) {
-                                                    Box(
+                                                    Row(
                                                         modifier = Modifier
-                                                            .size(42.dp)
-                                                            .clip(CircleShape)
+                                                            .height(38.dp)
+                                                            .clip(RoundedCornerShape(19.dp))
                                                             .background(
                                                                 if (isAudioForNode) palette.voiceCircleBg else palette.surfaceCard
                                                             )
@@ -736,14 +743,17 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                                         temperamentId = activeTemp,
                                                                         voiceId = prefs.voiceId,
                                                                         clipTitle = "Full response",
+                                                                        localGeminiKey = prefs.localGeminiKey,
                                                                     )
                                                                 }
-                                                            },
-                                                        contentAlignment = Alignment.Center,
+                                                            }
+                                                            .padding(horizontal = 14.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     ) {
                                                         when {
                                                             isAudioForNode && audioState.isLoading -> CircularProgressIndicator(
-                                                                modifier = Modifier.size(18.dp),
+                                                                modifier = Modifier.size(16.dp),
                                                                 color = palette.voiceCircleIcon,
                                                                 strokeWidth = 2.dp,
                                                             )
@@ -751,15 +761,28 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                                 Icons.Rounded.Pause,
                                                                 contentDescription = "Pause response",
                                                                 tint = palette.voiceCircleIcon,
-                                                                modifier = Modifier.size(22.dp),
+                                                                modifier = Modifier.size(19.dp),
                                                             )
                                                             else -> Icon(
                                                                 Icons.AutoMirrored.Rounded.VolumeUp,
                                                                 contentDescription = "Listen to response",
                                                                 tint = if (isAudioForNode) palette.voiceCircleIcon else palette.textPrimary,
-                                                                modifier = Modifier.size(22.dp),
+                                                                modifier = Modifier.size(19.dp),
                                                             )
                                                         }
+                                                        Text(
+                                                            text = when {
+                                                                isAudioForNode && audioState.isLoading -> "Loading"
+                                                                isAudioForNode && audioState.isPlaying -> "Pause"
+                                                                isAudioForNode && audioState.isPaused -> "Resume"
+                                                                else -> "Listen"
+                                                            },
+                                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                                fontSize = 14.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                            ),
+                                                            color = if (isAudioForNode) palette.voiceCircleIcon else palette.textPrimary,
+                                                        )
                                                     }
                                                 }
                                             }
@@ -776,6 +799,14 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                         vm.updateVoiceSettings(prefs.autoSpeakReplies, next, prefs.voiceId)
                                                     },
                                                     onClose = { vm.voiceController.stop() },
+                                                )
+                                            }
+                                            // Live Collapsible Model Reasoning Card
+                                            val thoughtText = node.thoughtSummary.orEmpty()
+                                            if (thoughtText.isNotBlank() || (node.status == "streaming" && node.contentMd.isEmpty())) {
+                                                ModelThinkingCard(
+                                                    thoughtText = thoughtText,
+                                                    isStreaming = node.status == "streaming" && node.contentMd.isEmpty(),
                                                 )
                                             }
                                         }
@@ -836,6 +867,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                         bearerToken = prefs.bearerToken,
                                                         temperamentId = activeTemp,
                                                         voiceId = prefs.voiceId,
+                                                        localGeminiKey = prefs.localGeminiKey,
                                                     )
                                                 },
                                             ) {
@@ -866,6 +898,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                                 bearerToken = prefs.bearerToken,
                                                                 temperamentId = activeTemp,
                                                                 voiceId = prefs.voiceId,
+                                                                localGeminiKey = prefs.localGeminiKey,
                                                             )
                                                         }
                                                     },
@@ -885,6 +918,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                                 bearerToken = prefs.bearerToken,
                                                                 temperamentId = activeTemp,
                                                                 voiceId = prefs.voiceId,
+                                                                localGeminiKey = prefs.localGeminiKey,
                                                             )
                                                         }
                                                     },
@@ -1027,11 +1061,13 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                     }
                 }
 
-                // Exact 56.dp #1C1C1C borderless floating pill input bar (Screenshot 1)
+                // Exact 56.dp #1C1C1C borderless floating pill input bar + Reasoning Effort selector
                 FloatingPillComposer(
                     draftText = draftText,
                     attachedLabels = attached.map { it.second },
                     isStreaming = isStreaming,
+                    reasoningEffort = prefs.reasoningEffort,
+                    onReasoningEffortChange = { vm.updateReasoningEffort(it) },
                     onDraftChange = { vm.onDraftChanged(it) },
                     onOpenMediaPicker = { showMediaPicker = true },
                     onRemoveAttachment = { vm.removeAttachment(it) },
@@ -1074,6 +1110,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                         screen = RootScreen.MEMORY_STUDIO
                     },
                     onOpenSettings = {
+                        settingsInitialRoute = null
                         vm.refreshAuthStatus()
                         screen = RootScreen.SETTINGS
                     },
@@ -1085,11 +1122,15 @@ fun GeminiCustomRoot(vm: MainViewModel) {
             if (screen == RootScreen.SETTINGS) {
                 SettingsScreen(
                     vm = vm,
+                    initialRoute = settingsInitialRoute,
                     onOpenNotebook = {
                         vm.refreshVault()
                         screen = RootScreen.MEMORY_STUDIO
                     },
-                    onBack = { screen = RootScreen.CHAT },
+                    onBack = {
+                        settingsInitialRoute = null
+                        screen = RootScreen.CHAT
+                    },
                 )
             }
 
@@ -1162,9 +1203,10 @@ fun GeminiCustomRoot(vm: MainViewModel) {
             )
         }
         if (showModelSheet || regenTarget != null) {
-            val geminiGroup = models.filter { it.provider == "google-sub" }
+            val directGeminiGroup = models.filter { it.provider == "google" }
             val chatGptGroup = models.filter { it.provider == "openai-sub" }
-            val extraGroup = models.filter { it.provider !in setOf("google-sub", "openai-sub") && it.available }
+            val extraGroup = models.filter { it.provider !in setOf("google", "google-sub", "openai-sub") && it.available }
+            val geminiApiActive = authStatus?.googleApi?.authenticated == true || prefs.localGeminiKey.isNotBlank()
             val chatGptSignedIn = authStatus?.openaiSub?.authenticated == true
 
             ModalBottomSheet(
@@ -1175,31 +1217,123 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(420.dp)
+                        .height(500.dp)
                         .padding(horizontal = 16.dp),
                     contentPadding = PaddingValues(bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item {
-                        Text(
-                            if (regenTarget != null) "Retry with another model" else "Choose model",
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp, fontWeight = FontWeight.Medium),
-                            color = palette.textPrimary,
-                            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-                        )
-                    }
-                    if (geminiGroup.isNotEmpty()) {
-                        item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                "Gemini · Google AI Pro",
-                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
-                                color = palette.textSecondary,
-                                modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 2.dp),
+                                if (regenTarget != null) "Retry with model" else "Model & Reasoning",
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp, fontWeight = FontWeight.Medium),
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f),
                             )
+                            Text(
+                                "Usage limits →",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.brandBlue,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.brandBlue.copy(alpha = 0.16f))
+                                    .clickable {
+                                        showModelSheet = false
+                                        regenTarget = null
+                                        settingsInitialRoute = "usage"
+                                        vm.refreshUsageLimits(force = true)
+                                        screen = RootScreen.SETTINGS
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                    // Reasoning Effort Selector
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(palette.surfaceBubble)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "Reasoning Effort",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textSecondary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    "none" to "Fast",
+                                    "low" to "Low",
+                                    "medium" to "Med",
+                                    "high" to "High",
+                                    "xhigh" to "Max",
+                                ).forEach { (id, label) ->
+                                    val sel = prefs.reasoningEffort.equals(id, ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (sel) palette.brandBlue else palette.surfaceCard)
+                                            .clickable {
+                                                Haptics.segment(view)
+                                                vm.updateReasoningEffort(id)
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            label,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal),
+                                            color = if (sel) Color.White else palette.textSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (directGeminiGroup.isNotEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Gemini Direct API · Standalone",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                    color = palette.textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!geminiApiActive) {
+                                    Text(
+                                        "Add key",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.brandBlue,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(palette.brandBlue.copy(alpha = 0.16f))
+                                            .clickable {
+                                                showModelSheet = false
+                                                regenTarget = null
+                                                settingsInitialRoute = "account"
+                                                screen = RootScreen.SETTINGS
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
                         }
                         item {
                             ModelGroupCard(
-                                models = geminiGroup,
+                                models = directGeminiGroup,
                                 selectedProvider = prefs.defaultProvider,
                                 selectedModel = prefs.defaultModel,
                                 onSelect = { m ->
@@ -1238,6 +1372,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                             .clickable {
                                                 showModelSheet = false
                                                 regenTarget = null
+                                                settingsInitialRoute = "account"
                                                 screen = RootScreen.SETTINGS
                                             }
                                             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1266,7 +1401,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                     if (extraGroup.isNotEmpty()) {
                         item {
                             Text(
-                                "Direct API & Local",
+                                "Other API & Local",
                                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
                                 color = palette.textSecondary,
                                 modifier = Modifier.padding(start = 6.dp, top = 12.dp, bottom = 2.dp),
@@ -1601,6 +1736,81 @@ private fun formatMs(ms: Long): String {
     val min = totalSec / 60L
     val sec = totalSec % 60L
     return "$min:${sec.toString().padStart(2, '0')}"
+}
+
+@Composable
+private fun ModelThinkingCard(
+    thoughtText: String,
+    isStreaming: Boolean,
+) {
+    val palette = LocalGcPalette.current
+    var expanded by remember(isStreaming) { mutableStateOf(isStreaming) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.surfaceBubble)
+            .clickable(enabled = thoughtText.isNotBlank()) { expanded = !expanded }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isStreaming) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    color = palette.brandBlue,
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.voiceCircleIcon,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (isStreaming) "Thinking…" else "Show thinking",
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                color = if (isStreaming) palette.textPrimary else palette.voiceCircleIcon,
+                modifier = Modifier.weight(1f),
+            )
+            if (thoughtText.isNotBlank()) {
+                Icon(
+                    if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        if (expanded && thoughtText.isNotBlank()) {
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(palette.brandBlue.copy(alpha = 0.65f)),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = thoughtText.trim(),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp,
+                    ),
+                    color = palette.textMuted,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
 }
 
 private fun formatSpeedLabel(speed: Float): String = when {

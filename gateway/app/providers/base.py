@@ -24,6 +24,7 @@ class ProviderAdapter:
         model: str,
         conversation_id: str,
         previous_interaction_id: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[ProviderEvent]:
         raise NotImplementedError
         yield  # pragma: no cover

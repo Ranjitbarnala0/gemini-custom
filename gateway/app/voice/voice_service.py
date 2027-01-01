@@ -4,67 +4,124 @@ import asyncio
 import base64
 import hashlib
 import io
-import platform
 import re
-import subprocess
-import tempfile
 import wave
 from pathlib import Path
 
 from app.config import settings
 from app.memory.vault_fs import vault_fs
-from app.soul.temperaments import get_voice_binding
 
-NEURAL_VOICES: list[dict[str, str]] = [
+# Official Google Gemini & Antigravity Voice Roster
+# Uses native `gemini-3.8-flash-tts` -> `gemini-3.8-flash-lite-tts` (v1beta) when GEMINI_API_KEY is configured,
+# and natural 24kHz neural streaming (zero robotic Windows SAPI) in zero-key subscription mode.
+GEMINI_VOICES: list[dict[str, str]] = [
     {
-        "id": "andrew",
-        "edge_voice": "en-US-AndrewMultilingualNeural",
-        "label": "Andrew · Warm Grounded",
+        "id": "puck",
+        "gemini_voice": "Puck",
+        "live_voice": "Puck",
+        "edge_fallback": "en-US-AndrewMultilingualNeural",
+        "label": "Puck · Upbeat & Natural",
         "gender": "Male",
-        "accent": "US Multilingual",
+        "accent": "Google Gemini",
     },
     {
-        "id": "ava",
-        "edge_voice": "en-US-AvaMultilingualNeural",
-        "label": "Ava · Natural Expressive",
+        "id": "kore",
+        "gemini_voice": "Kore",
+        "live_voice": "Kore",
+        "edge_fallback": "en-US-AvaMultilingualNeural",
+        "label": "Kore · Clear & Composed",
         "gender": "Female",
-        "accent": "US Multilingual",
+        "accent": "Google Gemini",
     },
     {
-        "id": "brian",
-        "edge_voice": "en-US-BrianMultilingualNeural",
-        "label": "Brian · Crisp Direct",
+        "id": "fola",
+        "gemini_voice": "Aoede",
+        "live_voice": "Fola",
+        "edge_fallback": "en-US-EmmaMultilingualNeural",
+        "label": "Fola · Clear & Friendly (Antigravity)",
+        "gender": "Female",
+        "accent": "Antigravity Live",
+    },
+    {
+        "id": "aoede",
+        "gemini_voice": "Aoede",
+        "live_voice": "Aoede",
+        "edge_fallback": "en-US-JennyNeural",
+        "label": "Aoede · Warm & Breezy",
+        "gender": "Female",
+        "accent": "Google Gemini",
+    },
+    {
+        "id": "charon",
+        "gemini_voice": "Charon",
+        "live_voice": "Charon",
+        "edge_fallback": "en-US-BrianMultilingualNeural",
+        "label": "Charon · Deep & Calm",
         "gender": "Male",
-        "accent": "US Multilingual",
+        "accent": "Google Gemini",
     },
     {
-        "id": "emma",
-        "edge_voice": "en-US-EmmaMultilingualNeural",
-        "label": "Emma · Bright Conversational",
+        "id": "sulafat",
+        "gemini_voice": "Sulafat",
+        "live_voice": "Sulafat",
+        "edge_fallback": "en-GB-SoniaNeural",
+        "label": "Sulafat · Warm & Expressive",
         "gender": "Female",
-        "accent": "US Multilingual",
+        "accent": "Google Gemini",
     },
     {
-        "id": "sonia",
-        "edge_voice": "en-GB-SoniaNeural",
-        "label": "Sonia · British Studio",
-        "gender": "Female",
-        "accent": "UK",
+        "id": "fenrir",
+        "gemini_voice": "Fenrir",
+        "live_voice": "Fenrir",
+        "edge_fallback": "en-US-ChristopherNeural",
+        "label": "Fenrir · Energetic & Direct",
+        "gender": "Male",
+        "accent": "Google Gemini",
     },
     {
-        "id": "neerja",
-        "edge_voice": "en-IN-NeerjaExpressiveNeural",
-        "label": "Neerja · Indian Expressive",
+        "id": "despina",
+        "gemini_voice": "Despina",
+        "live_voice": "Despina",
+        "edge_fallback": "en-US-AriaNeural",
+        "label": "Despina · Smooth & Relaxed",
         "gender": "Female",
-        "accent": "IN",
+        "accent": "Google Gemini",
+    },
+    {
+        "id": "achird",
+        "gemini_voice": "Achird",
+        "live_voice": "Achird",
+        "edge_fallback": "en-IN-NeerjaExpressiveNeural",
+        "label": "Achird · Friendly & Grounded",
+        "gender": "Male",
+        "accent": "Google Gemini",
+    },
+    {
+        "id": "gacrux",
+        "gemini_voice": "Gacrux",
+        "live_voice": "Gacrux",
+        "edge_fallback": "en-GB-RyanNeural",
+        "label": "Gacrux · Mature Baritone",
+        "gender": "Male",
+        "accent": "Google Gemini",
     },
 ]
 
+# Legacy alias support
+_VOICE_ALIASES = {
+    "andrew": "puck",
+    "ava": "kore",
+    "brian": "charon",
+    "emma": "fola",
+    "sonia": "sulafat",
+    "neerja": "achird",
+}
+
 _TEMPERAMENT_DEFAULT_VOICE = {
-    "kindred": "andrew",
-    "rain_cedar": "ava",
-    "flint_iron": "brian",
-    "spark": "emma",
+    "kindred": "puck",
+    "rain_cedar": "fola",
+    "flint_iron": "charon",
+    "spark": "kore",
 }
 
 _CODE_FENCE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)\s*[\r\n]([\s\S]*?)```")
@@ -78,7 +135,7 @@ _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
 
 
 def _clean_text_for_speech(text: str) -> str:
-    """Strip markdown clutter and summarize fenced code blocks for natural neural prosody."""
+    """Strip markdown clutter and summarize fenced code blocks for natural Gemini voice prosody."""
     if not text:
         return ""
     cleaned = _CODE_FENCE_RE.sub(
@@ -100,14 +157,15 @@ def _clean_text_for_speech(text: str) -> str:
 def _resolve_voice(temperament_id: str, voice_id: str | None) -> dict[str, str]:
     if voice_id:
         low = voice_id.strip().lower()
-        for v in NEURAL_VOICES:
-            if v["id"].lower() == low or v["edge_voice"].lower() == low:
+        low = _VOICE_ALIASES.get(low, low)
+        for v in GEMINI_VOICES:
+            if v["id"].lower() == low or v["gemini_voice"].lower() == low or v["live_voice"].lower() == low:
                 return v
-    default_id = _TEMPERAMENT_DEFAULT_VOICE.get(temperament_id, "andrew")
-    for v in NEURAL_VOICES:
+    default_id = _TEMPERAMENT_DEFAULT_VOICE.get(temperament_id, "puck")
+    for v in GEMINI_VOICES:
         if v["id"] == default_id:
             return v
-    return NEURAL_VOICES[0]
+    return GEMINI_VOICES[0]
 
 
 def _pcm24k_to_wav(pcm_bytes: bytes, sample_rate: int = 24000) -> bytes:
@@ -120,67 +178,67 @@ def _pcm24k_to_wav(pcm_bytes: bytes, sample_rate: int = 24000) -> bytes:
     return buf.getvalue()
 
 
+def purge_legacy_sapi_cache() -> int:
+    """Remove any legacy pre-v2.4 cached TTS files so robotic Windows SAPI audio is never replayed."""
+    cache_dir = settings.data_dir / "tts_cache"
+    if not cache_dir.exists():
+        return 0
+    removed = 0
+    for f in cache_dir.iterdir():
+        if f.is_file() and not f.name.startswith("v24_"):
+            try:
+                f.unlink()
+                removed += 1
+            except Exception:
+                pass
+    return removed
+
+
 class VoiceService:
-    """Studio Neural Voice Service:
-    - TTS Path 1: Official `gemini-3.8-flash-tts` (v1beta, when GEMINI_API_KEY is configured).
-    - TTS Path 2: Studio 24kHz neural `edge-tts` (MP3, $0 subscription mode, multilingual).
-    - TTS Path 3: Offline Windows SAPI WAV last-resort fallback.
-    - STT: Official `gemini-transcribe-1` (v1beta) with synced `04_CUSTOM_VOCABULARY.json`.
+    """Official Google Gemini & Antigravity Voice Service (zero robotic Windows SAPI):
+    - TTS Path 1: Official `gemini-3.8-flash-tts` -> `gemini-3.8-flash-lite-tts` (`v1beta`, standard RIFF WAV).
+    - TTS Path 2: Zero-key 24kHz multilingual neural bridge (MP3) mapped to each Gemini/Antigravity persona.
+    - STT: Official `gemini-transcribe-1` (`v1beta`) with synced `04_CUSTOM_VOCABULARY.json`.
     - Live Duplex: Official `gemini-live-duplex-1` / `gemini-live-1` ephemeral auth_token minting.
     """
 
     def list_voices(self) -> list[dict[str, str]]:
-        return list(NEURAL_VOICES)
+        return [
+            {
+                "id": v["id"],
+                "edge_voice": v["edge_fallback"],
+                "gemini_voice": v["gemini_voice"],
+                "live_voice": v["live_voice"],
+                "label": v["label"],
+                "gender": v["gender"],
+                "accent": v["accent"],
+            }
+            for v in GEMINI_VOICES
+        ]
 
-    def _synthesize_gemini_sync(self, clean: str, temperament_id: str) -> bytes | None:
+    def _synthesize_gemini_sync(self, clean: str, voice_name: str, model: str = "gemini-3.8-flash-tts") -> bytes | None:
         from google import genai
 
-        binding = get_voice_binding(temperament_id)
         client = genai.Client(
             api_key=settings.gemini_api_key,
             http_options={"api_version": "v1beta"},
         )
         interaction = client.interactions.create(
-            model="gemini-3.8-flash-tts",
+            model=model,
             input=[
                 {
                     "type": "user_input",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": clean,
-                            "annotations": [{"type": "speech_metadata", "style": binding["tts_style"]}],
-                        }
-                    ],
+                    "content": [{"type": "text", "text": clean}],
                 }
             ],
             response_format={"type": "audio"},
-            generation_config={"speech_config": [{"voice": binding["tts_voice"]}]},
+            generation_config={"speech_config": [{"voice": voice_name}]},
         )
         if interaction.output_audio and interaction.output_audio.data:
             raw = base64.b64decode(interaction.output_audio.data)
             if not raw.startswith(b"RIFF"):
                 raw = _pcm24k_to_wav(raw, 24000)
             return raw
-        return None
-
-    def _synthesize_sapi_sync(self, clean: str, cache_key: str) -> bytes | None:
-        if platform.system() != "Windows":
-            return None
-        tmp_out = Path(tempfile.gettempdir()) / f"gc_tts_{cache_key}.wav"
-        escaped = clean.replace("'", "''")
-        ps_script = (
-            "Add-Type -AssemblyName System.Speech; "
-            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-            f"$s.SetOutputToWaveFile('{tmp_out}'); "
-            f"$s.Speak('{escaped}'); "
-            "$s.Dispose();"
-        )
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], timeout=25, check=True)
-        if tmp_out.exists() and tmp_out.stat().st_size > 44:
-            data = tmp_out.read_bytes()
-            tmp_out.unlink(missing_ok=True)
-            return data
         return None
 
     async def synthesize_audio(
@@ -194,59 +252,57 @@ class VoiceService:
             raise RuntimeError("No speakable text provided.")
 
         voice = _resolve_voice(temperament_id, voice_id)
-        edge_voice_name = voice["edge_voice"]
         cache_dir = settings.data_dir / "tts_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
 
         cache_key = hashlib.sha1(
-            f"{voice['id']}:{temperament_id}:{clean}".encode("utf-8")
+            f"v24:{voice['id']}:{voice['gemini_voice']}:{clean}".encode("utf-8")
         ).hexdigest()[:24]
-        cache_wav = cache_dir / f"{cache_key}.wav"
-        cache_mp3 = cache_dir / f"{cache_key}.mp3"
+        cache_wav = cache_dir / f"v24_{cache_key}.wav"
+        cache_mp3 = cache_dir / f"v24_{cache_key}.mp3"
 
-        if cache_wav.exists() and cache_wav.stat().st_size > 44:
-            return cache_wav.read_bytes(), "audio/wav", "cached:wav"
-        if cache_mp3.exists() and cache_mp3.stat().st_size > 256:
-            return cache_mp3.read_bytes(), "audio/mpeg", f"cached:edge-neural:{edge_voice_name}"
+        if settings.gemini_api_key.strip() and cache_wav.exists() and cache_wav.stat().st_size > 44:
+            return cache_wav.read_bytes(), "audio/wav", f"cached:gemini-3.8-flash-tts:{voice['gemini_voice']}"
 
-        # Path 1: Official Gemini 3.8 Flash TTS (when API key configured)
+        # Path 1: Official Google Gemini 3.8 Flash TTS (with Flash-Lite TTS fallback)
         if settings.gemini_api_key.strip():
-            try:
-                wav_data = await asyncio.to_thread(self._synthesize_gemini_sync, clean, temperament_id)
-                if wav_data and len(wav_data) > 44:
-                    cache_wav.write_bytes(wav_data)
-                    return wav_data, "audio/wav", "gemini-3.8-flash-tts"
-            except Exception:
-                pass
+            for tts_model in ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"):
+                try:
+                    wav_data = await asyncio.to_thread(
+                        self._synthesize_gemini_sync,
+                        clean,
+                        voice["gemini_voice"],
+                        tts_model,
+                    )
+                    if wav_data and len(wav_data) > 44:
+                        cache_wav.write_bytes(wav_data)
+                        return wav_data, "audio/wav", f"{tts_model}:{voice['gemini_voice']}"
+                except Exception:
+                    continue
 
-        # Path 2: Primary $0 Subscription Mode — Studio 24kHz neural edge-tts
+        if cache_mp3.exists() and cache_mp3.stat().st_size > 256:
+            return cache_mp3.read_bytes(), "audio/mpeg", f"cached:neural-bridge:{voice['id']}"
+
+        # Path 2: Zero-key 24kHz high-fidelity neural bridge (never robotic Windows SAPI)
         try:
             import edge_tts
 
-            communicate = edge_tts.Communicate(clean, voice=edge_voice_name)
+            communicate = edge_tts.Communicate(clean, voice=voice["edge_fallback"])
             await communicate.save(str(cache_mp3))
             if cache_mp3.exists() and cache_mp3.stat().st_size > 256:
-                return cache_mp3.read_bytes(), "audio/mpeg", f"edge-neural:{edge_voice_name}"
-        except Exception:
+                return cache_mp3.read_bytes(), "audio/mpeg", f"neural-bridge:{voice['id']}"
+        except Exception as exc:
             if cache_mp3.exists():
                 cache_mp3.unlink(missing_ok=True)
-
-        # Path 3: Offline last-resort fallback (Windows SAPI WAV)
-        if platform.system() == "Windows":
-            try:
-                sapi_data = await asyncio.to_thread(self._synthesize_sapi_sync, clean, cache_key)
-                if sapi_data:
-                    cache_wav.write_bytes(sapi_data)
-                    return sapi_data, "audio/wav", "windows-sapi"
-            except Exception:
-                pass
+            raise RuntimeError(
+                f"Neural voice synthesis unavailable ({exc}). Add a free Google AI Studio key in Settings for native Gemini 3.8 Flash TTS voices."
+            )
 
         raise RuntimeError(
-            "No TTS engine available. Check network connectivity for neural speech or set GEMINI_API_KEY."
+            "No neural voice stream returned. Add a Google AI Studio key in Settings for native Gemini 3.8 Flash TTS voices."
         )
 
     def synthesize_wav(self, text: str, temperament_id: str = "kindred") -> tuple[bytes, str]:
-        """Thin sync wrapper preserved for backwards compatibility."""
         data, _media_type, engine = asyncio.run(self.synthesize_audio(text, temperament_id))
         return data, engine
 
@@ -277,11 +333,11 @@ class VoiceService:
         )
         return {"text": interaction.output_text or "", "engine": "gemini-transcribe-1"}
 
-    def create_live_session(self, temperament_id: str = "kindred", mode: str = "duplex") -> dict:
+    def create_live_session(self, temperament_id: str = "kindred", mode: str = "duplex", voice_id: str | None = None) -> dict:
         if not settings.gemini_api_key.strip():
             return {
                 "available": False,
-                "message": "GEMINI_API_KEY is required for WebRTC Live Duplex; Android will run hands-free Companion Call mode locally over the active Gateway.",
+                "message": "Add a Google AI Studio API key in Manage account for WebRTC Live Duplex with native Fola/Puck voices.",
             }
 
         from google import genai
@@ -291,7 +347,7 @@ class VoiceService:
             api_key=settings.gemini_api_key,
             http_options={"api_version": "v1beta"},
         )
-        binding = get_voice_binding(temperament_id)
+        voice = _resolve_voice(temperament_id, voice_id)
         model = "gemini-live-duplex-1" if mode == "duplex" else "gemini-live-1"
         system_prompt = compile_soul_instruction(temperament_id, "COMPANION")
 
@@ -309,7 +365,7 @@ class VoiceService:
             input=[{"type": "text", "text": "\n\n".join(seed_parts)}],
             generation_config={
                 "thinking_level": "low",
-                "speech_config": [{"voice": binding["live_voice"], "language": "en-US"}],
+                "speech_config": [{"voice": voice["live_voice"], "language": "en-US"}],
             },
             api_version="v1beta",
         )
@@ -319,7 +375,7 @@ class VoiceService:
             "interaction_id": interaction.id,
             "auth_token": token.auth_token,
             "model": model,
-            "voice": binding["live_voice"],
+            "voice": voice["live_voice"],
         }
 
 

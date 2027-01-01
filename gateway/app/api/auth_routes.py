@@ -148,8 +148,126 @@ _SESSION_TTL_SECONDS = 900.0
 
 _EMAIL_RE = re.compile(r"([\w.+-]+@[\w-]+\.[\w.-]+)")
 _CACHE_TTL_SECONDS = 300.0
-_AGY_USAGE_CACHE: dict[str, Any] = {"ts": 0.0, "summary": "", "refreshing": False}
+_USAGE_CACHE_TTL_SECONDS = 45.0
+_AGY_USAGE_CACHE: dict[str, Any] = {"ts": 0.0, "summary": "", "json_data": None, "refreshing": False}
 _CODEX_DOCTOR_CACHE: dict[str, Any] = {"ts": 0.0, "version": "", "model": "", "auth_mode": "", "refreshing": False}
+_GCLOUD_EMAILS_CACHE: dict[str, Any] = {"ts": 0.0, "emails": []}
+
+
+def _google_accounts_path() -> Path:
+    return settings.data_dir / "google_accounts.json"
+
+
+def _mask_key(key: str) -> str:
+    clean = (key or "").strip()
+    if len(clean) <= 8:
+        return "••••"
+    return f"{clean[:4]}…{clean[-4:]}"
+
+
+def _load_google_accounts() -> dict[str, Any]:
+    p = _google_accounts_path()
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "known_emails": list(dict.fromkeys(str(x).strip() for x in (data.get("known_emails") or []) if str(x).strip())),
+                    "api_key_profiles": list(data.get("api_key_profiles") or []),
+                }
+        except Exception:
+            pass
+    return {"known_emails": [], "api_key_profiles": []}
+
+
+def _save_google_accounts(data: dict[str, Any]) -> None:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    _google_accounts_path().write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _record_known_email(email: str) -> list[str]:
+    clean = (email or "").strip()
+    reg = _load_google_accounts()
+    if clean and "@" in clean and clean not in reg["known_emails"]:
+        reg["known_emails"].append(clean)
+        _save_google_accounts(reg)
+    return reg["known_emails"]
+
+
+def _redacted_gemini_profiles() -> list[dict[str, Any]]:
+    reg = _load_google_accounts()
+    out: list[dict[str, Any]] = []
+    for prof in reg["api_key_profiles"]:
+        if isinstance(prof, dict):
+            out.append(
+                {
+                    "email": str(prof.get("email") or ""),
+                    "masked_key": str(prof.get("masked_key") or _mask_key(str(prof.get("api_key") or ""))),
+                    "active": bool(prof.get("active", False)),
+                }
+            )
+    return out
+
+
+async def _discover_gcloud_emails() -> list[str]:
+    if time.time() - _GCLOUD_EMAILS_CACHE["ts"] < 300.0 and _GCLOUD_EMAILS_CACHE["emails"]:
+        return list(_GCLOUD_EMAILS_CACHE["emails"])
+    gc = shutil.which("gcloud")
+    if not gc:
+        return []
+    rc, out = await _run_cli_capture([gc, "auth", "list", "--format=value(account)"], timeout=5.0, no_browser=True)
+    emails: list[str] = []
+    if rc == 0:
+        for ln in out.splitlines():
+            cand = ln.strip()
+            if "@" in cand and "gserviceaccount.com" not in cand.lower():
+                emails.append(cand)
+    _GCLOUD_EMAILS_CACHE["emails"] = emails
+    _GCLOUD_EMAILS_CACHE["ts"] = time.time()
+    return emails
+
+
+def _parse_agy_usage_json_payload(raw_out: str) -> dict[str, Any] | None:
+    start_idx = raw_out.find("{")
+    if start_idx < 0:
+        return None
+    try:
+        payload = json.loads(raw_out[start_idx:])
+    except Exception:
+        return None
+    data = ((payload.get("command") or {}).get("data")) or {}
+    groups_raw = data.get("groups") or []
+    groups: list[dict[str, Any]] = []
+    for g in groups_raw:
+        if not isinstance(g, dict):
+            continue
+        buckets: list[dict[str, Any]] = []
+        for b in g.get("buckets") or []:
+            if not isinstance(b, dict):
+                continue
+            frac = b.get("remaining_fraction")
+            pct = int(round(float(frac) * 100)) if isinstance(frac, (int, float)) else 0
+            buckets.append(
+                {
+                    "id": str(b.get("id") or ""),
+                    "name": str(b.get("name") or ""),
+                    "window": str(b.get("window") or ""),
+                    "remaining_pct": max(0, min(100, pct)),
+                    "reset_time": str(b.get("reset_time") or ""),
+                    "description": str(b.get("description") or ""),
+                }
+            )
+        groups.append(
+            {
+                "name": str(g.get("name") or ""),
+                "models_text": str(g.get("description") or ""),
+                "buckets": buckets,
+            }
+        )
+    return {
+        "description": str(data.get("description") or ""),
+        "groups": groups,
+    }
 
 
 def _account_labels_path() -> Path:
@@ -193,15 +311,26 @@ def _parse_agy_usage_lines(output: str) -> str:
     return " · ".join(parts[:4])
 
 
-async def _refresh_agy_usage_bg(agy_exe: str) -> None:
-    if _AGY_USAGE_CACHE["refreshing"]:
-        return
+async def _refresh_agy_usage_bg(agy_exe: str, force: bool = False) -> dict[str, Any] | None:
+    if _AGY_USAGE_CACHE["refreshing"] and not force:
+        return _AGY_USAGE_CACHE["json_data"]
     _AGY_USAGE_CACHE["refreshing"] = True
     try:
-        rc, out = await _run_cli_capture([agy_exe, "usage"], timeout=10.0, no_browser=True)
+        rc, out = await _run_cli_capture([agy_exe, "usage", "--json"], timeout=10.0, no_browser=True)
         if rc == 0 and out.strip():
-            _AGY_USAGE_CACHE["summary"] = _parse_agy_usage_lines(out)
+            parsed = _parse_agy_usage_json_payload(out)
+            if parsed is not None:
+                _AGY_USAGE_CACHE["json_data"] = parsed
+                # Also build compact summary string
+                parts: list[str] = []
+                for g in parsed["groups"]:
+                    short_g = "Gemini" if "gemini" in g["name"].lower() else ("Claude/GPT" if "claude" in g["name"].lower() else g["name"])
+                    for b in g["buckets"]:
+                        short_w = "5h" if b["window"] == "5h" else "Weekly"
+                        parts.append(f"{short_g} {short_w}: {b['remaining_pct']}%")
+                _AGY_USAGE_CACHE["summary"] = " · ".join(parts[:4])
         _AGY_USAGE_CACHE["ts"] = time.time()
+        return _AGY_USAGE_CACHE["json_data"]
     finally:
         _AGY_USAGE_CACHE["refreshing"] = False
 
@@ -236,27 +365,31 @@ async def _check_google_sub() -> dict[str, Any]:
         authenticated = (rc == 0) and ("not logged in" not in output.lower()) and ("not signed in" not in output.lower())
         email_m = _EMAIL_RE.search(output)
         account_email = email_m.group(1) if email_m else _load_account_labels().get("google_sub", "")
-        if authenticated and (time.time() - _AGY_USAGE_CACHE["ts"] > _CACHE_TTL_SECONDS):
+        if authenticated and account_email:
+            _record_known_email(account_email)
+        known_emails = list(dict.fromkeys(_load_google_accounts()["known_emails"] + await _discover_gcloud_emails()))
+        if authenticated and (time.time() - _AGY_USAGE_CACHE["ts"] > _USAGE_CACHE_TTL_SECONDS):
             try:
                 asyncio.create_task(_refresh_agy_usage_bg(agy))
             except RuntimeError:
                 pass
-        plan_type = "Shared Google AI Pro / Ultra & Antigravity Plan ($0 extra API billing)"
+        plan_type = "Google AI Pro (Antigravity 5h & Weekly Quota Pool)"
         quota_summary = _AGY_USAGE_CACHE["summary"]
         detail = (
-            f"Signed in as {account_email} · Shared Google AI Pro & Antigravity Subscription"
+            f"Signed in as {account_email} · Antigravity Subscription Pool"
             if authenticated and account_email
-            else ("Signed in via official Antigravity CLI." if authenticated else "Tap Sign in with Google below.")
+            else ("Signed in via official Antigravity CLI." if authenticated else "Tap Sign in / Switch Google Email below.")
         )
         return {
             "installed": True,
             "authenticated": authenticated,
-            "label": "Google AI Pro · Antigravity Subscription",
+            "label": "Google Antigravity Subscription",
             "account_email": account_email,
             "plan_type": plan_type,
-            "active_model": "Gemini Neon (High)",
+            "active_model": "Neon High",
             "quota_summary": quota_summary,
             "detail": detail,
+            "known_emails": known_emails,
         }
     exe = _find_cli(settings.gemini_cli_bin)
     if not exe:
@@ -498,6 +631,20 @@ class AccountLabelRequest(BaseModel):
     account_label: str
 
 
+class GoogleSwitchRequest(BaseModel):
+    open_on_host: bool = False
+    target_email: str = ""
+
+
+class GeminiProfileAddRequest(BaseModel):
+    email: str = Field(min_length=3)
+    api_key: str = Field(min_length=6)
+
+
+class GeminiProfileActivateRequest(BaseModel):
+    email: str = Field(min_length=3)
+
+
 # ---------- Routes ----------
 
 @router.get("/status", dependencies=[Depends(require_auth)])
@@ -514,6 +661,7 @@ async def auth_status() -> dict[str, Any]:
         "google_api": {
             "authenticated": bool(settings.gemini_api_key.strip()),
             "key_url": "https://aistudio.google.com/app/apikey",
+            "profiles": _redacted_gemini_profiles(),
         },
         "openai_api": {
             "authenticated": bool(settings.openai_api_key.strip()),
@@ -525,6 +673,88 @@ async def auth_status() -> dict[str, Any]:
         },
         "github": github,
         "local": local,
+    }
+
+
+@router.get("/usage", dependencies=[Depends(require_auth)])
+async def auth_usage(refresh: bool = False) -> dict[str, Any]:
+    # Detached from laptop Antigravity (`agy`) CLI so logging in/out of Antigravity never affects this app.
+    return {
+        "account_email": "",
+        "plan_label": "Detached from Antigravity",
+        "authenticated": False,
+        "known_emails": [],
+        "separate_pools_note": (
+            "Antigravity CLI is detached. Open gemini.google.com/usage for your Gemini App limits, "
+            "or use a standalone Google AI Studio API key / ChatGPT Plus-Pro (Codex)."
+        ),
+        "google_api_configured": bool(settings.gemini_api_key.strip()),
+        "groups": [],
+    }
+
+
+@router.post("/google/switch", dependencies=[Depends(require_auth)])
+async def google_switch(req: GoogleSwitchRequest | None = None) -> dict[str, Any]:
+    body = req or GoogleSwitchRequest()
+    agy = _find_cli(settings.agy_cli_bin)
+    if not agy:
+        raise HTTPException(status_code=503, detail="Official Google Antigravity CLI (agy) is not installed.")
+    if body.target_email:
+        _record_known_email(body.target_email)
+    # Clear existing keyring login so Google Account Chooser lets you pick any email cleanly
+    await _run_cli_capture([agy, "logout"], timeout=8.0, no_browser=True)
+    _AGY_USAGE_CACHE["ts"] = 0.0
+    _AGY_USAGE_CACHE["json_data"] = None
+    _AGY_USAGE_CACHE["summary"] = ""
+    return await google_start(GoogleStartRequest(open_on_host=body.open_on_host))
+
+
+@router.post("/gemini-profile/add", dependencies=[Depends(require_auth)])
+async def gemini_profile_add(req: GeminiProfileAddRequest) -> dict[str, Any]:
+    email = req.email.strip()
+    key = req.api_key.strip()
+    reg = _load_google_accounts()
+    _record_known_email(email)
+    reg = _load_google_accounts()
+    profiles = [p for p in reg["api_key_profiles"] if str(p.get("email", "")).lower() != email.lower()]
+    for p in profiles:
+        p["active"] = False
+    profiles.append(
+        {
+            "email": email,
+            "api_key": key,
+            "masked_key": _mask_key(key),
+            "active": True,
+        }
+    )
+    reg["api_key_profiles"] = profiles
+    _save_google_accounts(reg)
+    settings.save_credential("google", key)
+    return {
+        "saved": True,
+        "email": email,
+        "profiles": _redacted_gemini_profiles(),
+    }
+
+
+@router.post("/gemini-profile/activate", dependencies=[Depends(require_auth)])
+async def gemini_profile_activate(req: GeminiProfileActivateRequest) -> dict[str, Any]:
+    email = req.email.strip().lower()
+    reg = _load_google_accounts()
+    found_key = ""
+    for p in reg["api_key_profiles"]:
+        is_match = str(p.get("email", "")).lower() == email
+        p["active"] = is_match
+        if is_match:
+            found_key = str(p.get("api_key") or "")
+    if not found_key:
+        raise HTTPException(status_code=404, detail=f"No saved Gemini API key profile found for {req.email}")
+    _save_google_accounts(reg)
+    settings.save_credential("google", found_key)
+    return {
+        "activated": True,
+        "email": req.email.strip(),
+        "profiles": _redacted_gemini_profiles(),
     }
 
 

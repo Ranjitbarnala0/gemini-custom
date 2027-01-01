@@ -540,6 +540,79 @@ class GatewayApiClient {
         }
     }
 
+    suspend fun getUsageLimits(url: String, token: String, refresh: Boolean = false): Result<UsageLimitsResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${baseUrl(url)}/v1/auth/usage?refresh=$refresh")
+                .auth(token)
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString(UsageLimitsResponse.serializer(), resp.body!!.string())
+            }
+        }
+    }
+
+    suspend fun switchGoogleAccount(url: String, token: String, openOnHost: Boolean = false, targetEmail: String = ""): Result<GoogleAuthStartResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = json.encodeToString(GoogleSwitchRequest(openOnHost, targetEmail))
+            val req = Request.Builder()
+                .url("${baseUrl(url)}/v1/auth/google/switch")
+                .auth(token)
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}: ${resp.body?.string()?.take(200) ?: ""}")
+                json.decodeFromString(GoogleAuthStartResponse.serializer(), resp.body!!.string())
+            }
+        }
+    }
+
+    suspend fun addGeminiProfile(url: String, token: String, email: String, apiKey: String): Result<GeminiProfileResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = json.encodeToString(GeminiProfileAddRequest(email.trim(), apiKey.trim()))
+            val req = Request.Builder()
+                .url("${baseUrl(url)}/v1/auth/gemini-profile/add")
+                .auth(token)
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString(GeminiProfileResponse.serializer(), resp.body!!.string())
+            }
+        }
+    }
+
+    suspend fun activateGeminiProfile(url: String, token: String, email: String): Result<GeminiProfileResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = json.encodeToString(GeminiProfileActivateRequest(email.trim()))
+            val req = Request.Builder()
+                .url("${baseUrl(url)}/v1/auth/gemini-profile/activate")
+                .auth(token)
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString(GeminiProfileResponse.serializer(), resp.body!!.string())
+            }
+        }
+    }
+
+    suspend fun getAdbStatus(url: String, token: String): Result<AdbStatusResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${baseUrl(url)}/v1/ota/adb-status")
+                .auth(token)
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString(AdbStatusResponse.serializer(), resp.body!!.string())
+            }
+        }
+    }
+
     suspend fun saveAccountLabel(url: String, token: String, provider: String, label: String): Result<AccountLabelResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val body = json.encodeToString(AccountLabelRequest(provider, label.trim()))
@@ -589,7 +662,7 @@ class GatewayApiClient {
         token: String,
         text: String,
         temperamentId: String,
-        voiceId: String = "andrew",
+        voiceId: String = "puck",
     ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
         runCatching {
             val body = """{"text":${json.encodeToString(text)},"temperament_id":${json.encodeToString(temperamentId)},"voice_id":${json.encodeToString(voiceId)}}"""

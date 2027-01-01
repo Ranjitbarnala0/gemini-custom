@@ -14,8 +14,8 @@ android {
         applicationId = "com.ranjit.geminicustom"
         minSdk = 28
         targetSdk = 35
-        versionCode = 230
-        versionName = "2.3.0"
+        versionCode = 241
+        versionName = "2.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

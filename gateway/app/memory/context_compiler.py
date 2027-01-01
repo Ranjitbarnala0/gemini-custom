@@ -21,6 +21,7 @@ class CompiledContext:
     user_prompt: str                 # Current user prompt
     flat_prompt: str                 # Complete single-blob prompt for CLI subscription bridges
     register: str
+    reasoning_effort: str = "high"
     manifest: dict[str, Any] = field(default_factory=dict)
 
 
@@ -54,6 +55,8 @@ class ContextCompiler:
         project_slug: str | None = None,
         pinned_vault_files: list[str] | None = None,
         custom_soul_vector: dict[str, Any] | None = None,
+        reasoning_effort: str = "high",
+        provider: str = "google-sub",
     ) -> CompiledContext:
         budget = PRESET_BUDGETS.get(density_preset, PRESET_BUDGETS["dense_600k"])
         total_cap = budget["total"]
@@ -227,6 +230,28 @@ class ContextCompiler:
         if recall_injection:
             flat_parts.append(f"<dynamic_recall>\n{recall_injection}\n</dynamic_recall>")
         flat_parts.append(f"<current_user_message>\n{user_prompt}\n</current_user_message>")
+
+        clean_effort = (reasoning_effort or "high").strip().lower()
+        if clean_effort not in {"none", "low", "medium", "high", "xhigh"}:
+            clean_effort = "high"
+        if provider in {"google-sub", "openai-sub"}:
+            if clean_effort == "none":
+                flat_parts.append(
+                    "[Output format: Respond immediately and directly with your final answer without any reasoning preface.]"
+                )
+            else:
+                depth_hint = {
+                    "low": "2-3 concise reasoning bullets",
+                    "medium": "clear, structured key deductions",
+                    "high": "thorough step-by-step analysis and edge-case checks",
+                    "xhigh": "deep first-principles reasoning, verification, and edge-case analysis",
+                }[clean_effort]
+                flat_parts.append(
+                    "[Reasoning format: Start your response on line 1 with `:::reasoning`, write "
+                    f"{depth_hint} as concise bullet points, close the block on its own line with `:::end_reasoning`, "
+                    "and then immediately write your final answer.]"
+                )
+
         flat_prompt = "\n\n".join(flat_parts)
 
         total_tokens = z0_tokens + z1_tokens + z2_tokens + z3_tokens + z4_tokens + z5_tokens + prompt_tokens
@@ -241,6 +266,7 @@ class ContextCompiler:
             "cache_hit_pct": cache_hit_pct,
             "recall_latency_ms": recall_latency_ms,
             "register": register,
+            "reasoning_effort": clean_effort,
             "zones": {
                 "z0_soul": z0_tokens,
                 "z1_identity": z1_tokens,
@@ -263,6 +289,7 @@ class ContextCompiler:
             user_prompt=user_prompt,
             flat_prompt=flat_prompt,
             register=register,
+            reasoning_effort=clean_effort,
             manifest=manifest,
         )
 

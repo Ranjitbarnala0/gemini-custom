@@ -23,6 +23,7 @@ from app.api.auth_routes import (
 from app.api.ota_routes import router as ota_router
 from app.auth import require_auth, require_loopback
 from app.config import ACTIVE_AUTH_TOKEN, PRESET_BUDGETS, settings
+from app.core.adb_auto_installer import adb_watcher_loop
 from app.core.db import db
 from app.core.discovery import is_trusted_pairing_ip, start_discovery_server
 from app.core.stream_broker import ADAPTERS, MODEL_CATALOG, stream_broker
@@ -32,13 +33,14 @@ from app.memory.tools import tool_executor
 from app.memory.vault_fs import vault_fs
 from app.memory.weaver import memory_weaver, vault_watcher_loop, weaver_daemon_loop
 from app.soul.temperaments import TEMPERAMENTS
-from app.voice.voice_service import voice_service
+from app.voice.voice_service import purge_legacy_sapi_cache, voice_service
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings.ensure_dirs()
     settings.load_credentials()
+    purge_legacy_sapi_cache()
     # Index vault on startup so FTS5 + vector recall are immediately hot
     reindex_entire_vault(vault_fs, db)
 
@@ -51,14 +53,18 @@ async def lifespan(_app: FastAPI):
         vault_watcher_loop(vault_fs, db, interval_seconds=15.0, stop_event=stop_event),
         name="vault_watcher_loop",
     )
-    discovery_transport = await start_discovery_server(http_port=settings.gateway_port, version="2.3.0")
+    adb_task = asyncio.create_task(
+        adb_watcher_loop(stop_event=stop_event, interval_seconds=8.0),
+        name="adb_watcher_loop",
+    )
+    discovery_transport = await start_discovery_server(http_port=settings.gateway_port, version="2.4.0")
     try:
         yield
     finally:
         if discovery_transport is not None:
             discovery_transport.close()
         stop_event.set()
-        for task in (weaver_task, watcher_task):
+        for task in (weaver_task, watcher_task, adb_task):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
@@ -66,7 +72,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Gemini Custom Core Gateway",
-    version="2.3.0",
+    version="2.4.0",
     description="Unified subscription-first + SDK gateway powering Gemini Custom native Android client and Mnemosyne Living Memory Vault.",
     lifespan=lifespan,
 )
@@ -102,6 +108,7 @@ class ChatStreamRequest(BaseModel):
     is_genesis: bool = False
     is_pinned: bool = False
     previous_interaction_id: str | None = None
+    reasoning_effort: str = "high"
 
 
 class VaultWriteRequest(BaseModel):
@@ -152,7 +159,7 @@ async def health():
     docs = vault_fs.list_markdown_files()
     return {
         "status": "ok",
-        "version": "2.3.0",
+        "version": "2.4.0",
         "hostname": socket.gethostname(),
         "vault_files": len([d for d in docs if not d.rel_path.startswith("sessions/")]),
         "vault_git_head": vault_fs.head_sha(),
@@ -173,7 +180,7 @@ async def pairing_auto(request: Request):
     return {
         "paired": True,
         "auth_token": ACTIVE_AUTH_TOKEN,
-        "version": "2.3.0",
+        "version": "2.4.0",
         "port": settings.gateway_port,
         "hostname": socket.gethostname(),
     }
@@ -291,6 +298,7 @@ async def start_chat_stream(req: ChatStreamRequest):
         pinned_vault_files=req.pinned_vault_files,
         custom_soul_vector=req.custom_soul_vector,
         previous_interaction_id=req.previous_interaction_id,
+        reasoning_effort=req.reasoning_effort,
     )
 
     return StreamingResponse(

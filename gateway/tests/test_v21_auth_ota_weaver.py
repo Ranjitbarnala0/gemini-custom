@@ -105,13 +105,13 @@ def isolated_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     test_db.close()
 
 
-def test_health_version_230(isolated_gateway):
+def test_health_version_240(isolated_gateway):
     client, *_ = isolated_gateway
     resp = client.get("/v1/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["version"] == "2.3.0"
+    assert body["version"] == "2.4.0"
 
 
 def test_device_code_regex_ignores_words_and_auto_pairing(isolated_gateway):
@@ -270,13 +270,14 @@ def test_models_aggregates_live_local_and_friendly_names(isolated_gateway, auth_
     assert resp.status_code == 200
     body = resp.json()
     labels = {m["label"] for m in body["models"]}
-    assert "Neon High" in labels
-    assert "Gemini Pro" in labels
-    assert "Gemini Flash" in labels
-    assert "Codex Pro" in labels
-    assert "GPT-5" in labels
+    # Antigravity CLI (`google-sub`) is intentionally detached from the catalog
+    assert all(m["provider"] != "google-sub" for m in body["models"])
     assert "Gemini 4 Carbon" in labels
+    assert "Gemini 4 Neon" in labels
     assert "Gemini Helium" in labels
+    assert "Codex Pro" in labels
+    assert "GPT-6.3 Astra" in labels
+    assert "GPT-5" in labels
     assert "Claude Sonnet 4" in labels
     local_ids = [m["model"] for m in body["models"] if m["provider"] == "local"]
     assert "qwen3:32b" in local_ids
@@ -460,12 +461,15 @@ def test_v230_voices_clean_tts_and_memory_organizer(isolated_gateway, auth_heade
 
     client, v, *_ = isolated_gateway
 
-    # 1) Voice catalog endpoint
+    # 1) Voice catalog endpoint (10 official Gemini & Antigravity voices, zero Windows SAPI)
     rv = client.get("/v1/voice/voices", headers=auth_headers)
     assert rv.status_code == 200
     voices = rv.json()["voices"]
-    assert len(voices) >= 6
-    assert any(x["id"] == "andrew" and "MultilingualNeural" in x["edge_voice"] for x in voices)
+    assert len(voices) == 10
+    voice_ids = {x["id"] for x in voices}
+    assert {"puck", "kore", "fola", "aoede", "charon", "sulafat", "fenrir", "despina", "achird", "gacrux"}.issubset(voice_ids)
+    from app.voice import voice_service as vs_mod
+    assert not hasattr(vs_mod.VoiceService, "_synthesize_sapi_sync")
 
     # 2) Speech markdown cleaner removes hashtags and summarizes code fences
     raw_md = "### Summary\nHere is **clean** text.\n```kotlin\nfun main() {}\n```\nSee [Docs](https://example.com)."
@@ -529,3 +533,80 @@ def test_v230_account_label_and_agy_usage_parser(isolated_gateway, auth_headers)
     parsed = auth_routes._parse_agy_usage_lines(usage_sample)
     assert "Gemini Weekly: 18%" in parsed
     assert "Claude/GPT Weekly: 100%" in parsed
+
+
+def test_v240_thinking_splitter_effort_resolution_usage_and_adb(isolated_gateway, auth_headers):
+    from app.core.adb_auto_installer import parse_adb_devices_output
+    from app.providers.gemini_sub_cli import _resolve_agy_model_and_effort
+    from app.providers.thinking_parser import ThinkingStreamSplitter
+
+    # 1) Chunk-split <thinking>...</thinking> parser
+    splitter = ThinkingStreamSplitter()
+    events = []
+    for chunk in ["<thi", "nking>\nStep 1: check.\nStep ", "2: verify.</thin", "king>\n\nFinal answer: 42."]:
+        events.extend(splitter.feed(chunk))
+    events.extend(splitter.flush())
+    thoughts = "".join(t for k, t in events if k == "thought")
+    texts = "".join(t for k, t in events if k == "text")
+    assert "Step 1: check." in thoughts and "Step 2: verify." in thoughts
+    assert texts.strip() == "Final answer: 42."
+
+    # Plain stream without <thinking> passes immediately
+    s2 = ThinkingStreamSplitter()
+    ev2 = s2.feed("Hello world directly!") + s2.flush()
+    assert "".join(t for k, t in ev2 if k == "text") == "Hello world directly!"
+    assert not any(k == "thought" for k, _ in ev2)
+
+    # 2) agy model + effort resolution
+    assert _resolve_agy_model_and_effort("gemini-4-neon", "xhigh") == ("gemini-4-neon-xhigh", "xhigh")
+    assert _resolve_agy_model_and_effort("gemini-4-neon", "medium") == ("gemini-4-neon-medium", "medium")
+    assert _resolve_agy_model_and_effort("gemini-4-carbon", "xhigh") == ("gemini-4-carbon-high", "high")
+    assert _resolve_agy_model_and_effort("claude-sonnet-5-5", "low") == ("claude-sonnet-5-5-low", "low")
+    assert _resolve_agy_model_and_effort("gemini-helium", "none") == ("gemini-helium-low", "none")
+
+    # 3) agy usage --json parsing & /v1/auth/usage endpoint
+    sample_usage_json = json.dumps({
+        "command": {
+            "name": "usage",
+            "data": {
+                "description": "Shared quota pools",
+                "groups": [{
+                    "name": "Gemini Models",
+                    "description": "Neon, Carbon, Helium",
+                    "buckets": [
+                        {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.796, "reset_time": "2027-01-01T21:32:45Z", "description": "Refreshes in 4h 29m."},
+                        {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.109, "reset_time": "2027-01-03T12:07:45Z", "description": "Refreshes in 1d 19h."},
+                    ],
+                }],
+            },
+        }
+    })
+    parsed_usage = auth_routes._parse_agy_usage_json_payload(sample_usage_json)
+    assert parsed_usage is not None
+    assert parsed_usage["groups"][0]["buckets"][0]["remaining_pct"] == 80
+    assert parsed_usage["groups"][0]["buckets"][1]["remaining_pct"] == 11
+
+    client, *_ = isolated_gateway
+    ru = client.get("/v1/auth/usage?refresh=true", headers=auth_headers)
+    assert ru.status_code == 200
+    ubody = ru.json()
+    assert ubody["account_email"] == ""
+    assert ubody["plan_label"] == "Detached from Antigravity"
+    assert ubody["groups"] == []
+
+    # 4) Multi-email Gemini API key profile switching (redacted in GET)
+    rp1 = client.post("/v1/auth/gemini-profile/add", headers=auth_headers, json={"email": "first@gmail.com", "api_key": "AIzaFIRSTKEY111"})
+    assert rp1.status_code == 200
+    rp2 = client.post("/v1/auth/gemini-profile/add", headers=auth_headers, json={"email": "second@gmail.com", "api_key": "AIzaSECONDKEY222"})
+    assert rp2.status_code == 200
+    assert settings.gemini_api_key == "AIzaSECONDKEY222"
+    r_act = client.post("/v1/auth/gemini-profile/activate", headers=auth_headers, json={"email": "first@gmail.com"})
+    assert r_act.status_code == 200
+    assert settings.gemini_api_key == "AIzaFIRSTKEY111"
+    # Ensure raw API key is never returned in profiles list
+    assert all("api_key" not in p for p in r_act.json()["profiles"])
+
+    # 5) ADB device parser
+    devs = parse_adb_devices_output("List of devices attached\n88d86659 unauthorized transport_id:1\nabc123 device product:foo model:Redmi_Note_13\n")
+    assert devs[0]["serial"] == "88d86659" and devs[0]["state"] == "unauthorized"
+    assert devs[1]["serial"] == "abc123" and devs[1]["state"] == "device" and devs[1]["model"] == "Redmi Note 13"

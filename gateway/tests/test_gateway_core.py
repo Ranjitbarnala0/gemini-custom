@@ -22,7 +22,7 @@ class FakeStreamingAdapter(ProviderAdapter):
     def status(self) -> dict:
         return {"provider": "fake", "available": True}
 
-    async def stream(self, compiled, model, conversation_id, previous_interaction_id=None) -> AsyncIterator[ProviderEvent]:
+    async def stream(self, compiled, model, conversation_id, previous_interaction_id=None, reasoning_effort=None) -> AsyncIterator[ProviderEvent]:
         for chunk in ["Hello ", "from ", "Gemini ", "Custom."]:
             await asyncio.sleep(0.01)
             yield ProviderEvent("text.delta", {"delta": chunk})
@@ -168,3 +168,73 @@ async def test_detached_stream_last_event_id_resume(isolated_env):
     assert len(resumed) > 0
     assert all(not e.startswith("id: 1\n") and not e.startswith("id: 2\n") and not e.startswith("id: 3\n") for e in resumed)
     assert any("turn.completed" in e for e in resumed)
+
+
+def _run_splitter_chunks(text: str, step: int) -> tuple[str, str]:
+    from app.providers.thinking_parser import ThinkingStreamSplitter
+
+    splitter = ThinkingStreamSplitter()
+    thought_parts: list[str] = []
+    text_parts: list[str] = []
+    for i in range(0, len(text), step):
+        for kind, part in splitter.feed(text[i : i + step]):
+            (thought_parts if kind == "thought" else text_parts).append(part)
+    for kind, part in splitter.flush():
+        (thought_parts if kind == "thought" else text_parts).append(part)
+    return "".join(thought_parts), "".join(text_parts)
+
+
+def test_thinking_splitter_reasoning_fence_end_marker():
+    sample = ":::reasoning\n- step 1\n- step 2\n:::end_reasoning\n\nFinal answer."
+    for step in (1, 3, 7, len(sample)):
+        thought, answer = _run_splitter_chunks(sample, step)
+        assert thought == "- step 1\n- step 2", f"step={step}: {thought!r}"
+        assert answer == "Final answer.", f"step={step}: {answer!r}"
+
+
+def test_thinking_splitter_reasoning_fence_bare_close():
+    sample = ":::reasoning\n- step 1\n:::\n\nFinal answer."
+    for step in (1, 2, 5, len(sample)):
+        thought, answer = _run_splitter_chunks(sample, step)
+        assert thought == "- step 1", f"step={step}: {thought!r}"
+        assert answer == "Final answer.", f"step={step}: {answer!r}"
+
+
+def test_thinking_splitter_strips_repeated_open_fence():
+    sample = ":::reasoning\n- draft A:::reasoning\n- draft B\n:::end_reasoning\n\nClean reply."
+    thought, answer = _run_splitter_chunks(sample, 4)
+    assert ":::reasoning" not in thought
+    assert ":::end_reasoning" not in thought
+    assert "draft A" in thought and "draft B" in thought
+    assert answer == "Clean reply."
+
+
+def test_thinking_splitter_local_think_tag():
+    sample = "<think>\nChecking WAL invariants.\n</think>\n\nReaders never block writers."
+    for step in (1, 4, len(sample)):
+        thought, answer = _run_splitter_chunks(sample, step)
+        assert "Checking WAL invariants." in thought
+        assert "<think>" not in thought and "</think>" not in thought
+        assert answer == "Readers never block writers."
+
+
+def test_thinking_splitter_plain_passthrough():
+    sample = "Direct answer without any reasoning fence at all."
+    thought, answer = _run_splitter_chunks(sample, 3)
+    assert thought == ""
+    assert answer == sample
+
+
+async def test_context_compiler_uses_safe_reasoning_fence(isolated_env):
+    _, _, _, compiler, _, _ = isolated_env
+    compiled = await compiler.compile(
+        conversation_id="conv_fence",
+        parent_node_id=None,
+        user_prompt="Why is WAL fast?",
+        provider="google-sub",
+        reasoning_effort="low",
+    )
+    assert ":::reasoning" in compiled.flat_prompt
+    assert ":::end_reasoning" in compiled.flat_prompt
+    assert "<thinking>" not in compiled.flat_prompt
+    assert "</thinking>" not in compiled.flat_prompt

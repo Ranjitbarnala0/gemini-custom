@@ -29,22 +29,19 @@ ADAPTERS: dict[str, ProviderAdapter] = {
 
 
 MODEL_CATALOG: list[dict] = [
-    {"provider": "google-sub", "model": "agy-default", "label": "Neon High", "tier": "Google AI Pro", "context": "1M"},
-    {"provider": "google-sub", "model": "gemini-4-neon-xhigh", "label": "Neon XHigh", "tier": "Google AI Pro", "context": "1M"},
-    {"provider": "google-sub", "model": "gemini-4-carbon-high", "label": "Gemini 4 Carbon", "tier": "Google AI Pro", "context": "1M"},
-    {"provider": "google-sub", "model": "gemini-helium-high", "label": "Gemini Helium", "tier": "Google AI Pro", "context": "1M"},
-    {"provider": "google-sub", "model": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen", "tier": "Google AI Pro", "context": "1M"},
-    {"provider": "google-sub", "model": "claude-sonnet-5-5-high", "label": "Claude Sonnet 5.5", "tier": "Google AI Pro", "context": "200K"},
-    {"provider": "google-sub", "model": "claude-opus-5-5-high", "label": "Claude Opus 5.5", "tier": "Google AI Pro", "context": "200K"},
-    {"provider": "openai-sub", "model": "codex-sub-default", "label": "Codex Pro", "tier": "ChatGPT Plus/Pro", "context": "200K+"},
-    {"provider": "openai-sub", "model": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "tier": "ChatGPT Plus/Pro", "context": "200K+"},
-    {"provider": "openai-sub", "model": "gpt-5", "label": "GPT-5", "tier": "ChatGPT Plus/Pro", "context": "400K"},
-    {"provider": "google", "model": "gemini-2.5-pro", "label": "Gemini Pro", "tier": "API", "context": "1M"},
-    {"provider": "google", "model": "gemini-2.5-flash", "label": "Gemini Flash", "tier": "API", "context": "1M"},
-    {"provider": "google", "model": "gemini-4-carbon", "label": "Gemini 4 Carbon", "tier": "API", "context": "1M"},
-    {"provider": "openai", "model": "gpt-5", "label": "GPT-5", "tier": "API", "context": "400K"},
-    {"provider": "anthropic", "model": "claude-sonnet-4-20250514", "label": "Claude Sonnet 4", "tier": "API", "context": "200K"},
-    {"provider": "local", "model": "gemma3:27b", "label": "Gemma 3 27B", "tier": "Local", "context": "128K"},
+    # Google Gemini Direct API (Standalone — completely detached from Antigravity CLI)
+    {"provider": "google", "model": "gemini-4-carbon", "label": "Gemini 4 Carbon", "tier": "Gemini API", "context": "1M", "supports_effort": ["low", "medium", "high"]},
+    {"provider": "google", "model": "gemini-4-neon", "label": "Gemini 4 Neon", "tier": "Gemini API", "context": "1M", "supports_effort": ["none", "low", "medium", "high", "xhigh"]},
+    {"provider": "google", "model": "gemini-helium", "label": "Gemini Helium", "tier": "Gemini API", "context": "1M", "supports_effort": ["none", "low", "medium", "high"]},
+    {"provider": "google", "model": "gemini-3.5-flash-lite", "label": "Gemini Flash-Lite", "tier": "Gemini API", "context": "1M", "supports_effort": ["none", "low", "medium"]},
+    # ChatGPT Plus / Pro Subscription (Separate OpenAI Codex OAuth pool)
+    {"provider": "openai-sub", "model": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "tier": "ChatGPT Plus/Pro", "context": "200K+", "supports_effort": ["low", "medium", "high"]},
+    {"provider": "openai-sub", "model": "gpt-5", "label": "GPT-5", "tier": "ChatGPT Plus/Pro", "context": "400K", "supports_effort": ["low", "medium", "high"]},
+    {"provider": "openai-sub", "model": "codex-sub-default", "label": "Codex Pro", "tier": "ChatGPT Plus/Pro", "context": "200K+", "supports_effort": ["low", "medium", "high"]},
+    # Other Direct APIs & Local
+    {"provider": "openai", "model": "gpt-5", "label": "GPT-5", "tier": "OpenAI API", "context": "400K", "supports_effort": ["low", "medium", "high"]},
+    {"provider": "anthropic", "model": "claude-sonnet-4-20250514", "label": "Claude Sonnet 4", "tier": "Anthropic API", "context": "200K", "supports_effort": ["low", "medium", "high"]},
+    {"provider": "local", "model": "gemma3:27b", "label": "Gemma 3 27B", "tier": "Local", "context": "128K", "supports_effort": ["none", "low"]},
 ]
 
 
@@ -89,6 +86,7 @@ class StreamBroker:
         pinned_vault_files: list[str] | None = None,
         custom_soul_vector: dict | None = None,
         previous_interaction_id: str | None = None,
+        reasoning_effort: str = "high",
     ) -> str:
         stream_id = f"str_{uuid.uuid4().hex[:16]}"
         self.db.create_stream(stream_id, conversation_id, assistant_node_id, provider, model)
@@ -110,6 +108,7 @@ class StreamBroker:
                 pinned_vault_files=pinned_vault_files,
                 custom_soul_vector=custom_soul_vector,
                 previous_interaction_id=previous_interaction_id,
+                reasoning_effort=reasoning_effort,
             )
         )
         self._tasks[stream_id] = task
@@ -163,6 +162,8 @@ class StreamBroker:
                 project_slug=kw["project_slug"],
                 pinned_vault_files=kw["pinned_vault_files"],
                 custom_soul_vector=kw["custom_soul_vector"],
+                reasoning_effort=kw.get("reasoning_effort", "high"),
+                provider=provider,
             )
             seq = await self._emit(stream_id, seq, "context.manifest", compiled.manifest)
 
@@ -176,6 +177,7 @@ class StreamBroker:
                     model=model,
                     conversation_id=conversation_id,
                     previous_interaction_id=kw.get("previous_interaction_id"),
+                    reasoning_effort=kw.get("reasoning_effort", "high"),
                 ):
                     if evt.event_type == "text.delta":
                         full_text_parts.append(evt.data.get("delta", ""))

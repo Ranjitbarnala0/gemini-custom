@@ -34,6 +34,7 @@ data class ModelEntryDto(
     val tier: String,
     val context: String,
     val available: Boolean = false,
+    @SerialName("supports_effort") val supportsEffort: List<String> = listOf("none", "low", "medium", "high"),
 )
 
 @Serializable
@@ -53,6 +54,85 @@ data class SubAuthInfoDto(
     @SerialName("plan_type") val planType: String = "",
     @SerialName("active_model") val activeModel: String = "",
     @SerialName("quota_summary") val quotaSummary: String = "",
+    @SerialName("known_emails") val knownEmails: List<String> = emptyList(),
+)
+
+@Serializable
+data class GeminiKeyProfileDto(
+    val email: String = "",
+    @SerialName("masked_key") val maskedKey: String = "",
+    val active: Boolean = false,
+)
+
+@Serializable
+data class GeminiProfileAddRequest(
+    val email: String,
+    @SerialName("api_key") val apiKey: String,
+)
+
+@Serializable
+data class GeminiProfileActivateRequest(
+    val email: String,
+)
+
+@Serializable
+data class GeminiProfileResponse(
+    val saved: Boolean = false,
+    val activated: Boolean = false,
+    val email: String = "",
+    val profiles: List<GeminiKeyProfileDto> = emptyList(),
+)
+
+@Serializable
+data class GoogleSwitchRequest(
+    @SerialName("open_on_host") val openOnHost: Boolean = false,
+    @SerialName("target_email") val targetEmail: String = "",
+)
+
+@Serializable
+data class UsageBucketDto(
+    val id: String = "",
+    val name: String = "",
+    val window: String = "",
+    @SerialName("remaining_pct") val remainingPct: Int = 0,
+    @SerialName("reset_time") val resetTime: String = "",
+    val description: String = "",
+)
+
+@Serializable
+data class UsageGroupDto(
+    val name: String = "",
+    @SerialName("models_text") val modelsText: String = "",
+    val buckets: List<UsageBucketDto> = emptyList(),
+)
+
+@Serializable
+data class UsageLimitsResponse(
+    @SerialName("account_email") val accountEmail: String = "",
+    @SerialName("plan_label") val planLabel: String = "",
+    val authenticated: Boolean = false,
+    @SerialName("known_emails") val knownEmails: List<String> = emptyList(),
+    @SerialName("separate_pools_note") val separatePoolsNote: String = "",
+    @SerialName("google_api_configured") val googleApiConfigured: Boolean = false,
+    val groups: List<UsageGroupDto> = emptyList(),
+)
+
+@Serializable
+data class AdbDeviceInfoDto(
+    val serial: String = "",
+    val state: String = "",
+    val model: String = "",
+    @SerialName("installed_version_code") val installedVersionCode: Int? = null,
+    @SerialName("last_install_status") val lastInstallStatus: String = "",
+    @SerialName("last_install_message") val lastInstallMessage: String = "",
+)
+
+@Serializable
+data class AdbStatusResponse(
+    @SerialName("latest_version") val latestVersion: String = "",
+    @SerialName("latest_version_code") val latestVersionCode: Int = 0,
+    @SerialName("apk_exists") val apkExists: Boolean = false,
+    val devices: List<AdbDeviceInfoDto> = emptyList(),
 )
 
 @Serializable
@@ -70,9 +150,11 @@ data class AccountLabelResponse(
 
 @Serializable
 data class VoiceOptionDto(
-    val id: String = "andrew",
+    val id: String = "puck",
     @SerialName("edge_voice") val edgeVoice: String = "",
-    val label: String = "Andrew · Warm Grounded",
+    @SerialName("gemini_voice") val geminiVoice: String = "Puck",
+    @SerialName("live_voice") val liveVoice: String = "Puck",
+    val label: String = "Puck · Upbeat & Natural",
     val gender: String = "",
     val accent: String = "",
 )
@@ -86,6 +168,7 @@ data class VoicesListResponse(
 data class ApiKeyAuthInfoDto(
     val authenticated: Boolean = false,
     @SerialName("key_url") val keyUrl: String = "",
+    val profiles: List<GeminiKeyProfileDto> = emptyList(),
 )
 
 @Serializable
@@ -216,6 +299,7 @@ data class ChatStreamRequestDto(
     @SerialName("custom_soul_vector") val customSoulVector: Map<String, JsonElement>? = null,
     @SerialName("is_genesis") val isGenesis: Boolean = false,
     @SerialName("is_pinned") val isPinned: Boolean = false,
+    @SerialName("reasoning_effort") val reasoningEffort: String = "high",
 )
 
 @Serializable

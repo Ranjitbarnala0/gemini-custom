@@ -18,6 +18,7 @@ import com.ranjit.geminicustom.data.local.OutboxEntity
 import com.ranjit.geminicustom.data.local.VaultFileEntity
 import com.ranjit.geminicustom.data.ota.OtaPhase
 import com.ranjit.geminicustom.data.prefs.AppPrefs
+import com.ranjit.geminicustom.data.remote.AdbStatusResponse
 import com.ranjit.geminicustom.data.remote.AuthStatusResponse
 import com.ranjit.geminicustom.data.remote.AutoDiscoveryManager
 import com.ranjit.geminicustom.data.remote.BeliefDto
@@ -31,6 +32,7 @@ import com.ranjit.geminicustom.data.remote.OpenAiDeviceStartResponse
 import com.ranjit.geminicustom.data.remote.ProviderStatusDto
 import com.ranjit.geminicustom.data.remote.SemanticSearchMatchDto
 import com.ranjit.geminicustom.data.remote.SseEvent
+import com.ranjit.geminicustom.data.remote.UsageLimitsResponse
 import com.ranjit.geminicustom.data.remote.VoiceOptionDto
 import com.ranjit.geminicustom.domain.BranchSlot
 import com.ranjit.geminicustom.domain.DagNavigator
@@ -182,6 +184,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _voices = MutableStateFlow<List<VoiceOptionDto>>(defaultStaticVoices())
     val voices: StateFlow<List<VoiceOptionDto>> = _voices.asStateFlow()
 
+    private val _usageLimits = MutableStateFlow<UsageLimitsResponse?>(null)
+    val usageLimits: StateFlow<UsageLimitsResponse?> = _usageLimits.asStateFlow()
+
+    private val _adbStatus = MutableStateFlow<AdbStatusResponse?>(null)
+    val adbStatus: StateFlow<AdbStatusResponse?> = _adbStatus.asStateFlow()
+
     private val _semanticMatches = MutableStateFlow<List<SemanticSearchMatchDto>>(emptyList())
     val semanticMatches: StateFlow<List<SemanticSearchMatchDto>> = _semanticMatches.asStateFlow()
 
@@ -298,6 +306,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _healthText.value = "Auto-synced v${found.version}$hostPart · ${found.gatewayUrl}"
                 api.listModels(found.gatewayUrl, found.authToken).onSuccess { if (it.isNotEmpty()) _models.value = it }
                 api.listVoices(found.gatewayUrl, found.authToken).onSuccess { if (it.isNotEmpty()) _voices.value = it }
+                api.getUsageLimits(found.gatewayUrl, found.authToken, refresh = false).onSuccess { _usageLimits.value = it }
+                api.getAdbStatus(found.gatewayUrl, found.authToken).onSuccess { _adbStatus.value = it }
                 api.getAuthStatus(found.gatewayUrl, found.authToken).onSuccess { st ->
                     val ghVer = _githubSyncedVersion.value
                     _authStatus.value = if (ghVer != null && !st.github.authenticated) {
@@ -575,6 +585,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     densityPreset = conv?.densityPreset ?: p.defaultDensityPreset,
                     projectSlug = conv?.projectSlug,
                     isGenesis = isGenesis,
+                    reasoningEffort = p.reasoningEffort,
                 )
 
                 api.streamChat(p.gatewayUrl, p.bearerToken, req).collect { evt ->
@@ -630,6 +641,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         temperamentId = conv?.temperamentId ?: p.defaultTemperament,
                         voiceId = p.voiceId,
                         clipTitle = "Full response",
+                        localGeminiKey = p.localGeminiKey,
                     )
                 }
             } catch (exc: Exception) {
@@ -637,7 +649,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val fallbackFlow = when {
                     p.localGeminiKey.isNotBlank() && (provider.startsWith("google") || p.localOpenAiKey.isBlank()) -> {
                         val localContext = buildLocalCompactContext(convId, finalPrompt)
-                        directClient.streamDirectGemini(p.localGeminiKey, model, localContext.first, localContext.second)
+                        directClient.streamDirectGemini(p.localGeminiKey, model, localContext.first, localContext.second, p.reasoningEffort)
                     }
                     p.localOpenAiKey.isNotBlank() -> {
                         val localContext = buildLocalCompactContext(convId, finalPrompt)
@@ -650,6 +662,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     try {
                         fallbackFlow.collect { evt ->
                             when (evt) {
+                                is SseEvent.ThoughtDelta -> {
+                                    thoughtAcc.append(evt.text)
+                                    nodeDao.updateThought(assistantNodeId, thoughtAcc.toString())
+                                }
                                 is SseEvent.TextDelta -> {
                                     accumulated.append(evt.delta)
                                     _lastModelCaption.value = accumulated.toString().takeLast(320)
@@ -959,6 +975,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshUsageLimits(force: Boolean = true) {
+        val p = prefs.value
+        viewModelScope.launch {
+            api.getUsageLimits(p.gatewayUrl, p.bearerToken, refresh = force)
+                .onSuccess { _usageLimits.value = it }
+        }
+    }
+
+    fun refreshAdbStatus() {
+        val p = prefs.value
+        viewModelScope.launch {
+            api.getAdbStatus(p.gatewayUrl, p.bearerToken)
+                .onSuccess { _adbStatus.value = it }
+        }
+    }
+
+    fun updateReasoningEffort(effort: String) {
+        viewModelScope.launch { prefsStore.updateReasoningEffort(effort) }
+    }
+
+    fun switchGoogleAccount(openOnHost: Boolean = false, targetEmail: String = "", onOpenUrl: (String) -> Unit) {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            _authMessage.value = "Signing out current Google session & opening account chooser…"
+            val cur = prefs.value
+            val target = AutoDiscoveryManager.discoverAndPair(cur.gatewayUrl, cur.bearerToken)
+            val url = target?.gatewayUrl ?: cur.gatewayUrl
+            val tok = target?.authToken ?: cur.bearerToken
+            if (target != null) {
+                _isGatewayOnline.value = true
+                prefsStore.updateConnection(url, tok)
+            }
+            api.switchGoogleAccount(url, tok, openOnHost, targetEmail).onSuccess { res ->
+                _googleAuthState.value = res
+                _authMessage.value = res.instructions.ifBlank { "Pick the Google email you want in the browser." }
+                if (!openOnHost && res.loginUrl.isNotBlank()) onOpenUrl(res.loginUrl)
+                if (res.sessionId.isNotBlank()) startAuthPolling(res.sessionId)
+            }.onFailure { err ->
+                _authMessage.value = "Switch account failed: ${err.localizedMessage}"
+            }
+            _isAuthBusy.value = false
+        }
+    }
+
+    fun addGeminiKeyProfile(email: String, apiKey: String) {
+        val cleanEmail = email.trim()
+        val cleanKey = apiKey.trim()
+        if (cleanEmail.isEmpty() || cleanKey.isEmpty()) return
+        val p = prefs.value
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            prefsStore.updateLocalApiKey("google", cleanKey)
+            api.addGeminiProfile(p.gatewayUrl, p.bearerToken, cleanEmail, cleanKey).onSuccess {
+                _authMessage.value = "Added & activated Gemini API profile for $cleanEmail (separate quota + Gemini 3.8 TTS active!)."
+                refreshAuthStatus()
+                refreshModels()
+                refreshUsageLimits(false)
+            }.onFailure {
+                _authMessage.value = "Saved Gemini API key on phone for $cleanEmail (Direct 5G + Gemini 3.8 TTS active)."
+            }
+            _isAuthBusy.value = false
+        }
+    }
+
+    fun activateGeminiKeyProfile(email: String) {
+        val p = prefs.value
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            api.activateGeminiProfile(p.gatewayUrl, p.bearerToken, email).onSuccess {
+                _authMessage.value = "Switched Gemini Direct API quota to $email."
+                refreshAuthStatus()
+                refreshModels()
+            }.onFailure { err ->
+                _authMessage.value = "Failed to switch profile: ${err.localizedMessage}"
+            }
+            _isAuthBusy.value = false
+        }
+    }
+
     fun saveAccountLabel(provider: String, label: String) {
         val p = prefs.value
         viewModelScope.launch {
@@ -1070,12 +1165,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val p = prefs.value
         voiceController.playText(
             nodeId = "voice_test",
-            rawText = "Gemini Custom neural studio voice is active. Your memory vault and pure black interface are ready.",
+            rawText = "Hey! This is your selected Gemini voice. It sounds clear, natural, and ready for our conversations.",
             clipTitle = "Voice preview",
             gatewayUrl = p.gatewayUrl,
             bearerToken = p.bearerToken,
             temperamentId = p.defaultTemperament,
             voiceId = voiceIdOverride ?: p.voiceId,
+            localGeminiKey = p.localGeminiKey,
         )
     }
 
@@ -1338,27 +1434,25 @@ fun openChromeCustomTab(context: Context, url: String) {
 }
 
 fun defaultStaticModels(): List<ModelEntryDto> = listOf(
-    ModelEntryDto("google-sub", "agy-default", "Neon High", "Google AI Pro", "1M", true),
-    ModelEntryDto("google-sub", "gemini-4-neon-xhigh", "Neon XHigh", "Google AI Pro", "1M", true),
-    ModelEntryDto("google-sub", "gemini-4-carbon-high", "Gemini 4 Carbon", "Google AI Pro", "1M", true),
-    ModelEntryDto("google-sub", "gemini-helium-high", "Gemini Helium", "Google AI Pro", "1M", true),
-    ModelEntryDto("google-sub", "gemini-4-hydrogen-high", "Gemini 4 Hydrogen", "Google AI Pro", "1M", true),
-    ModelEntryDto("google-sub", "claude-sonnet-5-5-high", "Claude Sonnet 5.5", "Google AI Pro", "200K", true),
-    ModelEntryDto("google-sub", "claude-opus-5-5-high", "Claude Opus 5.5", "Google AI Pro", "200K", true),
-    ModelEntryDto("openai-sub", "codex-sub-default", "Codex Pro", "ChatGPT Plus/Pro", "200K+", true),
-    ModelEntryDto("openai-sub", "gpt-6.3-astra", "GPT-6.3 Astra", "ChatGPT Plus/Pro", "200K+", true),
-    ModelEntryDto("openai-sub", "gpt-5", "GPT-5", "ChatGPT Plus/Pro", "400K", true),
-    ModelEntryDto("google", "gemini-2.5-pro", "Gemini Pro", "API", "1M", false),
-    ModelEntryDto("google", "gemini-2.5-flash", "Gemini Flash", "API", "1M", false),
-    ModelEntryDto("anthropic", "claude-sonnet-4-20250514", "Claude Sonnet 4", "API", "200K", false),
-    ModelEntryDto("local", "gemma3:27b", "Gemma 3 27B", "Local", "128K", false),
+    ModelEntryDto("google", "gemini-4-carbon", "Gemini 4 Carbon", "Gemini API", "1M", false, listOf("low", "medium", "high")),
+    ModelEntryDto("google", "gemini-4-neon", "Gemini 4 Neon", "Gemini API", "1M", false, listOf("none", "low", "medium", "high", "xhigh")),
+    ModelEntryDto("google", "gemini-helium", "Gemini Helium", "Gemini API", "1M", false, listOf("none", "low", "medium", "high")),
+    ModelEntryDto("google", "gemini-3.5-flash-lite", "Gemini Flash-Lite", "Gemini API", "1M", false, listOf("none", "low", "medium")),
+    ModelEntryDto("openai-sub", "gpt-6.3-astra", "GPT-6.3 Astra", "ChatGPT Plus/Pro", "200K+", true, listOf("low", "medium", "high")),
+    ModelEntryDto("openai-sub", "gpt-5", "GPT-5", "ChatGPT Plus/Pro", "400K", true, listOf("low", "medium", "high")),
+    ModelEntryDto("openai-sub", "codex-sub-default", "Codex Pro", "ChatGPT Plus/Pro", "200K+", true, listOf("low", "medium", "high")),
+    ModelEntryDto("local", "gemma3:27b", "Gemma 3 27B", "Local", "128K", false, listOf("none", "low")),
 )
 
 fun defaultStaticVoices(): List<VoiceOptionDto> = listOf(
-    VoiceOptionDto("andrew", "en-US-AndrewMultilingualNeural", "Andrew · Warm Grounded", "Male", "US Multilingual"),
-    VoiceOptionDto("ava", "en-US-AvaMultilingualNeural", "Ava · Natural Expressive", "Female", "US Multilingual"),
-    VoiceOptionDto("brian", "en-US-BrianMultilingualNeural", "Brian · Crisp Direct", "Male", "US Multilingual"),
-    VoiceOptionDto("emma", "en-US-EmmaMultilingualNeural", "Emma · Bright Conversational", "Female", "US Multilingual"),
-    VoiceOptionDto("sonia", "en-GB-SoniaNeural", "Sonia · British Studio", "Female", "UK"),
-    VoiceOptionDto("neerja", "en-IN-NeerjaExpressiveNeural", "Neerja · Indian Expressive", "Female", "IN"),
+    VoiceOptionDto("puck", "en-US-AndrewMultilingualNeural", "Puck", "Puck", "Puck · Upbeat & Natural", "Male", "Google Gemini"),
+    VoiceOptionDto("kore", "en-US-AvaMultilingualNeural", "Kore", "Kore", "Kore · Clear & Composed", "Female", "Google Gemini"),
+    VoiceOptionDto("fola", "en-US-EmmaMultilingualNeural", "Aoede", "Fola", "Fola · Clear & Friendly", "Female", "Google Gemini"),
+    VoiceOptionDto("aoede", "en-US-JennyNeural", "Aoede", "Aoede", "Aoede · Warm & Breezy", "Female", "Google Gemini"),
+    VoiceOptionDto("charon", "en-US-BrianMultilingualNeural", "Charon", "Charon", "Charon · Deep & Calm", "Male", "Google Gemini"),
+    VoiceOptionDto("sulafat", "en-GB-SoniaNeural", "Sulafat", "Sulafat", "Sulafat · Warm & Expressive", "Female", "Google Gemini"),
+    VoiceOptionDto("fenrir", "en-US-ChristopherNeural", "Fenrir", "Fenrir", "Fenrir · Energetic & Direct", "Male", "Google Gemini"),
+    VoiceOptionDto("despina", "en-US-AriaNeural", "Despina", "Despina", "Despina · Smooth & Relaxed", "Female", "Google Gemini"),
+    VoiceOptionDto("achird", "en-IN-NeerjaExpressiveNeural", "Achird", "Achird", "Achird · Friendly & Grounded", "Male", "Google Gemini"),
+    VoiceOptionDto("gacrux", "en-GB-RyanNeural", "Gacrux", "Gacrux", "Gacrux · Mature Baritone", "Male", "Google Gemini"),
 )
