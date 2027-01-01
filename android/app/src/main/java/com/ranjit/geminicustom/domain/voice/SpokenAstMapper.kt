@@ -21,6 +21,23 @@ object SpokenAstMapper {
     private val symbolStripRegex = Regex("[*_`~>#]+")
     private val sentenceSplitRegex = Regex("(?<=[.!?])\\s+|\\n{2,}")
 
+    fun cleanForSpeech(markdown: String): String {
+        if (markdown.isBlank()) return ""
+        return codeFenceRegex.replace(markdown) { match ->
+            val lang = match.groupValues[1].ifBlank { "code" }
+            val lineCount = match.groupValues[2].lines().count { it.isNotBlank() }
+            " $lang code block, $lineCount lines. "
+        }
+            .let { linkRegex.replace(it, "$1") }
+            .replace("≥", " greater than or equal to ")
+            .replace("≤", " less than or equal to ")
+            .replace("→", " to ")
+            .let { symbolStripRegex.replace(it, "") }
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+
     fun mapToChunks(markdown: String): List<SpokenChunk> {
         if (markdown.isBlank()) return emptyList()
 

@@ -31,6 +31,7 @@ import com.ranjit.geminicustom.data.remote.OpenAiDeviceStartResponse
 import com.ranjit.geminicustom.data.remote.ProviderStatusDto
 import com.ranjit.geminicustom.data.remote.SemanticSearchMatchDto
 import com.ranjit.geminicustom.data.remote.SseEvent
+import com.ranjit.geminicustom.data.remote.VoiceOptionDto
 import com.ranjit.geminicustom.domain.BranchSlot
 import com.ranjit.geminicustom.domain.DagNavigator
 import com.ranjit.geminicustom.service.ActiveSessionService
@@ -178,6 +179,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _audioCacheBytes = MutableStateFlow(0L)
     val audioCacheBytes: StateFlow<Long> = _audioCacheBytes.asStateFlow()
 
+    private val _voices = MutableStateFlow<List<VoiceOptionDto>>(defaultStaticVoices())
+    val voices: StateFlow<List<VoiceOptionDto>> = _voices.asStateFlow()
+
     private val _semanticMatches = MutableStateFlow<List<SemanticSearchMatchDto>>(emptyList())
     val semanticMatches: StateFlow<List<SemanticSearchMatchDto>> = _semanticMatches.asStateFlow()
 
@@ -210,10 +214,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Zero-touch automatic discovery, pairing, GitHub sync & continuous background sync loop
             launch {
+                var ticks = 0
                 autoDiscoverAndSync(silent = true)
+                checkForUpdates(silent = true)
                 while (true) {
                     delay(20_000)
+                    ticks++
                     autoDiscoverAndSync(silent = true)
+                    if (ticks % 6 == 0) {
+                        checkForUpdates(silent = true)
+                    }
                 }
             }
         }
@@ -231,7 +241,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = "Core Identity & Values",
                     alwaysInclude = true,
                     tokenCount = 240,
-                    contentMd = "# Core Identity\n- High-craft native engineering, zero fluff, honest directness.\n- Subscription-first routing via Google Antigravity CLI (agy) and OpenAI Codex CLI.",
+                    contentMd = "High-craft native engineering, zero fluff, honest directness.\nSubscription-first routing via Google Antigravity CLI (agy) and OpenAI Codex CLI.",
                 ),
                 VaultFileEntity(
                     relPath = "01_COMPANION_BOND.md",
@@ -240,7 +250,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = "Companion Bond",
                     alwaysInclude = true,
                     tokenCount = 180,
-                    contentMd = "# Companion Bond\n- Grounded, observant late-night co-builder.\n- Zero hollow validation openers; honest pushback when ideas have flaws.",
+                    contentMd = "Grounded, observant late-night co-builder.\nZero hollow validation openers; honest pushback when ideas have flaws.",
                 ),
                 VaultFileEntity(
                     relPath = "02_HABITS_AND_WORKFLOWS.md",
@@ -249,7 +259,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = "Habits & Workflows",
                     alwaysInclude = true,
                     tokenCount = 190,
-                    contentMd = "# Habits & Workflows\n- Pure Black #000000 Material 3 Expressive 120Hz aesthetic.\n- Non-evictable Turn #1 Genesis Anchor inside every conversation.",
+                    contentMd = "Pure Black Material 3 Expressive 120Hz aesthetic.\nFull opening prompt anchored in every long conversation.",
                 ),
             )
         )
@@ -265,7 +275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Always verify public GitHub Releases directly so Sync never shows Offline on Wi-Fi or 5G
             api.getLatestGitHubRelease("Ranjitbarnala0/gemini-custom").onSuccess { rel ->
-                val ver = rel.tagName.trimStart('v', 'V').ifBlank { "2.2.0" }
+                val ver = rel.tagName.trimStart('v', 'V').ifBlank { "2.3.0" }
                 _githubSyncedVersion.value = ver
                 val curAuth = _authStatus.value ?: AuthStatusResponse()
                 _authStatus.value = curAuth.copy(
@@ -287,6 +297,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val hostPart = if (found.hostname.isNotBlank()) " (${found.hostname})" else ""
                 _healthText.value = "Auto-synced v${found.version}$hostPart · ${found.gatewayUrl}"
                 api.listModels(found.gatewayUrl, found.authToken).onSuccess { if (it.isNotEmpty()) _models.value = it }
+                api.listVoices(found.gatewayUrl, found.authToken).onSuccess { if (it.isNotEmpty()) _voices.value = it }
                 api.getAuthStatus(found.gatewayUrl, found.authToken).onSuccess { st ->
                     val ghVer = _githubSyncedVersion.value
                     _authStatus.value = if (ghVer != null && !st.github.authenticated) {
@@ -617,6 +628,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         gatewayUrl = p.gatewayUrl,
                         bearerToken = p.bearerToken,
                         temperamentId = conv?.temperamentId ?: p.defaultTemperament,
+                        voiceId = p.voiceId,
+                        clipTitle = "Full response",
                     )
                 }
             } catch (exc: Exception) {
@@ -946,18 +959,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveAccountLabel(provider: String, label: String) {
+        val p = prefs.value
+        viewModelScope.launch {
+            api.saveAccountLabel(p.gatewayUrl, p.bearerToken, provider, label)
+                .onSuccess {
+                    _authMessage.value = "Account label updated."
+                    refreshAuthStatus()
+                }
+                .onFailure { _authMessage.value = "Could not save label: ${it.localizedMessage}" }
+        }
+    }
+
     fun clearAuthMessage() {
         _authMessage.value = null
     }
 
     // ── OTA 1-Click GitHub Auto-Updater ──────────────────────────────────────
 
-    fun checkForUpdates() {
+    private fun isOnWifi(): Boolean {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
         val p = prefs.value
         viewModelScope.launch {
             val repo = _authStatus.value?.github?.repo?.ifBlank { "Ranjitbarnala0/gemini-custom" }
                 ?: "Ranjitbarnala0/gemini-custom"
-            otaManager.checkForUpdates(p.gatewayUrl, p.bearerToken, repo)
+            val alreadyReady = otaPhase.value is OtaPhase.ReadyToInstall
+            val alreadyDownloading = otaPhase.value is OtaPhase.Downloading
+            if (silent && (alreadyReady || alreadyDownloading)) return@launch
+
+            otaManager.checkForUpdates(p.gatewayUrl, p.bearerToken, repo, silent = silent)
+
+            // Auto pre-download update silently on Wi-Fi so tapping "Install" is instant
+            val after = otaPhase.value
+            if (after is OtaPhase.UpdateAvailable && p.autoDownloadUpdates && isOnWifi()) {
+                otaManager.downloadUpdate(after.info, p.bearerToken, autoInstall = false)
+            }
+        }
+    }
+
+    fun triggerOneClickUpdate() {
+        val p = prefs.value
+        when (val cur = otaPhase.value) {
+            is OtaPhase.ReadyToInstall -> otaManager.installApk(cur.apkFile)
+            is OtaPhase.UpdateAvailable -> {
+                viewModelScope.launch {
+                    otaManager.downloadAndInstall(cur.info, p.bearerToken)
+                }
+            }
+            else -> checkForUpdates(silent = false)
         }
     }
 
@@ -966,7 +1021,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val info = (cur as? OtaPhase.UpdateAvailable)?.info ?: return
         val p = prefs.value
         viewModelScope.launch {
-            otaManager.downloadUpdate(info, p.bearerToken)
+            otaManager.downloadAndInstall(info, p.bearerToken)
         }
     }
 
@@ -974,6 +1029,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cur = otaPhase.value
         val apk = (cur as? OtaPhase.ReadyToInstall)?.apkFile ?: return
         otaManager.installApk(apk)
+    }
+
+    fun updateAutoDownloadUpdates(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.updateAutoDownloadUpdates(enabled) }
     }
 
     // ── Preferences, Personal Context, Voice, Media, Import & Vocab ──────────
@@ -1002,19 +1061,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsStore.updateNotifications(enabled) }
     }
 
-    fun updateVoiceSettings(autoSpeak: Boolean, speed: Float) {
+    fun updateVoiceSettings(autoSpeak: Boolean, speed: Float, voiceId: String? = null) {
         voiceController.setSpeed(speed)
-        viewModelScope.launch { prefsStore.updateVoiceSettings(autoSpeak, speed) }
+        viewModelScope.launch { prefsStore.updateVoiceSettings(autoSpeak, speed, voiceId) }
     }
 
-    fun testVoice() {
+    fun testVoice(voiceIdOverride: String? = null) {
         val p = prefs.value
-        voiceController.playMarkdown(
+        voiceController.playText(
             nodeId = "voice_test",
-            markdown = "Gemini Custom voice check complete. Your memory vault and pure black interface are ready.",
+            rawText = "Gemini Custom neural studio voice is active. Your memory vault and pure black interface are ready.",
+            clipTitle = "Voice preview",
             gatewayUrl = p.gatewayUrl,
             bearerToken = p.bearerToken,
             temperamentId = p.defaultTemperament,
+            voiceId = voiceIdOverride ?: p.voiceId,
         )
     }
 
@@ -1024,24 +1085,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAudioCacheSize() {
         viewModelScope.launch(Dispatchers.IO) {
-            val dir = File(app.cacheDir, "tts_chunks")
-            val total = if (dir.exists()) dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
-            _audioCacheBytes.value = total
+            val neuralDir = File(app.cacheDir, "tts_neural")
+            val legacyDir = File(app.cacheDir, "tts_chunks")
+            val t1 = if (neuralDir.exists()) neuralDir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+            val t2 = if (legacyDir.exists()) legacyDir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+            _audioCacheBytes.value = t1 + t2
         }
     }
 
     fun clearAudioCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            val dir = File(app.cacheDir, "tts_chunks")
-            if (dir.exists()) dir.deleteRecursively()
+            File(app.cacheDir, "tts_neural").takeIf { it.exists() }?.deleteRecursively()
+            File(app.cacheDir, "tts_chunks").takeIf { it.exists() }?.deleteRecursively()
             _audioCacheBytes.value = 0L
+        }
+    }
+
+    fun organizeRawMemoryText(rawText: String, sourceLabel: String = "Personal Context Paste") {
+        val cleaned = rawText.trim()
+        if (cleaned.isEmpty()) return
+        val p = prefs.value
+        viewModelScope.launch {
+            _importStatus.value = "Classifying & weaving into Memory Vault…"
+            api.organizeMemoryText(p.gatewayUrl, p.bearerToken, cleaned, sourceLabel).onSuccess { res ->
+                val targets = if (res.organizedDossiers.isNotEmpty()) {
+                    res.organizedDossiers.joinToString(", ") { it.substringAfterLast('/').removeSuffix(".md").replace('_', ' ') }
+                } else "existing notebooks"
+                _importStatus.value = "Organized ${res.factsWoven} note(s) into $targets"
+                refreshVault()
+            }.onFailure { err ->
+                _importStatus.value = "Organize failed: ${err.localizedMessage}"
+            }
         }
     }
 
     fun importMemoryUri(uri: Uri) {
         val p = prefs.value
         viewModelScope.launch {
-            _importStatus.value = "Importing memory file…"
+            _importStatus.value = "Uploading & auto-organizing memory…"
             val (name, mime, bytes) = withContext(Dispatchers.IO) {
                 var displayName = "memory_import.md"
                 app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -1056,7 +1137,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             api.importMemoryFile(p.gatewayUrl, p.bearerToken, name, mime, bytes).onSuccess { res ->
-                _importStatus.value = "Imported ${res.count} file(s): ${res.importedFiles.joinToString()}"
+                val orgNote = if (res.factsWoven > 0) " · Auto-organized ${res.factsWoven} fact(s)" else ""
+                _importStatus.value = "Imported ${res.count} dossier(s)$orgNote"
                 refreshVault()
             }.onFailure { err ->
                 _importStatus.value = "Import failed: ${err.localizedMessage}"
@@ -1256,15 +1338,27 @@ fun openChromeCustomTab(context: Context, url: String) {
 }
 
 fun defaultStaticModels(): List<ModelEntryDto> = listOf(
-    ModelEntryDto("google-sub", "agy-default", "Neon High (Subscription)", "Subscription", "1M", true),
-    ModelEntryDto("google-sub", "gemini-4-neon", "Gemini 4 Neon", "Subscription", "1M", true),
-    ModelEntryDto("google-sub", "gemini-4-carbon", "Gemini 4 Carbon", "Subscription", "1M", true),
-    ModelEntryDto("google-sub", "gemini-helium", "Gemini Helium", "Subscription", "1M", true),
-    ModelEntryDto("google-sub", "gemini-4-hydrogen", "Gemini 4 Hydrogen", "Subscription", "1M", true),
-    ModelEntryDto("openai-sub", "codex-sub-default", "Codex Pro (OpenAI Plus/Pro)", "Subscription", "200K+", true),
-    ModelEntryDto("google", "gemini-4-carbon", "Gemini 4 Carbon (API)", "API", "1M", false),
-    ModelEntryDto("google", "gemini-4-neon", "Gemini 4 Neon (API)", "API", "1M", false),
-    ModelEntryDto("google", "gemini-helium", "Gemini Helium (API)", "API", "1M", false),
+    ModelEntryDto("google-sub", "agy-default", "Neon High", "Google AI Pro", "1M", true),
+    ModelEntryDto("google-sub", "gemini-4-neon-xhigh", "Neon XHigh", "Google AI Pro", "1M", true),
+    ModelEntryDto("google-sub", "gemini-4-carbon-high", "Gemini 4 Carbon", "Google AI Pro", "1M", true),
+    ModelEntryDto("google-sub", "gemini-helium-high", "Gemini Helium", "Google AI Pro", "1M", true),
+    ModelEntryDto("google-sub", "gemini-4-hydrogen-high", "Gemini 4 Hydrogen", "Google AI Pro", "1M", true),
+    ModelEntryDto("google-sub", "claude-sonnet-5-5-high", "Claude Sonnet 5.5", "Google AI Pro", "200K", true),
+    ModelEntryDto("google-sub", "claude-opus-5-5-high", "Claude Opus 5.5", "Google AI Pro", "200K", true),
+    ModelEntryDto("openai-sub", "codex-sub-default", "Codex Pro", "ChatGPT Plus/Pro", "200K+", true),
+    ModelEntryDto("openai-sub", "gpt-6.3-astra", "GPT-6.3 Astra", "ChatGPT Plus/Pro", "200K+", true),
+    ModelEntryDto("openai-sub", "gpt-5", "GPT-5", "ChatGPT Plus/Pro", "400K", true),
+    ModelEntryDto("google", "gemini-2.5-pro", "Gemini Pro", "API", "1M", false),
+    ModelEntryDto("google", "gemini-2.5-flash", "Gemini Flash", "API", "1M", false),
     ModelEntryDto("anthropic", "claude-sonnet-4-20250514", "Claude Sonnet 4", "API", "200K", false),
-    ModelEntryDto("local", "gemma3:27b", "Local Ollama / vLLM", "Local", "128K", false),
+    ModelEntryDto("local", "gemma3:27b", "Gemma 3 27B", "Local", "128K", false),
+)
+
+fun defaultStaticVoices(): List<VoiceOptionDto> = listOf(
+    VoiceOptionDto("andrew", "en-US-AndrewMultilingualNeural", "Andrew · Warm Grounded", "Male", "US Multilingual"),
+    VoiceOptionDto("ava", "en-US-AvaMultilingualNeural", "Ava · Natural Expressive", "Female", "US Multilingual"),
+    VoiceOptionDto("brian", "en-US-BrianMultilingualNeural", "Brian · Crisp Direct", "Male", "US Multilingual"),
+    VoiceOptionDto("emma", "en-US-EmmaMultilingualNeural", "Emma · Bright Conversational", "Female", "US Multilingual"),
+    VoiceOptionDto("sonia", "en-GB-SoniaNeural", "Sonia · British Studio", "Female", "UK"),
+    VoiceOptionDto("neerja", "en-IN-NeerjaExpressiveNeural", "Neerja · Indian Expressive", "Female", "IN"),
 )

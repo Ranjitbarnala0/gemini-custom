@@ -28,6 +28,8 @@ data class AppPrefs(
     val notificationsEnabled: Boolean = true,
     val autoSpeakReplies: Boolean = false,
     val voiceSpeed: Float = 1.0f,
+    val voiceId: String = "andrew",
+    val autoDownloadUpdates: Boolean = true,
     // Optional local API keys powering standalone direct-on-phone 5G chat when away from Gateway
     val localGeminiKey: String = "",
     val localOpenAiKey: String = "",
@@ -52,6 +54,8 @@ class SettingsStore(private val context: Context) {
         val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
         val AUTO_SPEAK = booleanPreferencesKey("auto_speak_replies")
         val VOICE_SPEED = floatPreferencesKey("voice_speed")
+        val VOICE_ID = stringPreferencesKey("voice_id")
+        val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
         val LOCAL_GEMINI_KEY = stringPreferencesKey("local_gemini_key")
         val LOCAL_OPENAI_KEY = stringPreferencesKey("local_openai_key")
         val LOCAL_ANTHROPIC_KEY = stringPreferencesKey("local_anthropic_key")
@@ -82,6 +86,8 @@ class SettingsStore(private val context: Context) {
             notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
             autoSpeakReplies = p[Keys.AUTO_SPEAK] ?: false,
             voiceSpeed = p[Keys.VOICE_SPEED] ?: 1.0f,
+            voiceId = p[Keys.VOICE_ID] ?: "andrew",
+            autoDownloadUpdates = p[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
             localGeminiKey = p[Keys.LOCAL_GEMINI_KEY] ?: "",
             localOpenAiKey = p[Keys.LOCAL_OPENAI_KEY] ?: "",
             localAnthropicKey = p[Keys.LOCAL_ANTHROPIC_KEY] ?: "",
@@ -123,11 +129,16 @@ class SettingsStore(private val context: Context) {
         context.gcDataStore.edit { it[Keys.NOTIFICATIONS] = enabled }
     }
 
-    suspend fun updateVoiceSettings(autoSpeak: Boolean, speed: Float) {
+    suspend fun updateVoiceSettings(autoSpeak: Boolean, speed: Float, voiceId: String? = null) {
         context.gcDataStore.edit {
             it[Keys.AUTO_SPEAK] = autoSpeak
             it[Keys.VOICE_SPEED] = speed.coerceIn(0.75f, 2.5f)
+            if (!voiceId.isNullOrBlank()) it[Keys.VOICE_ID] = voiceId
         }
+    }
+
+    suspend fun updateAutoDownloadUpdates(enabled: Boolean) {
+        context.gcDataStore.edit { it[Keys.AUTO_DOWNLOAD_UPDATES] = enabled }
     }
 
     suspend fun updateSoulVector(

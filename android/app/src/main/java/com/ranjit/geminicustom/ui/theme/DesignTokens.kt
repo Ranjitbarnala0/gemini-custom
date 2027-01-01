@@ -61,11 +61,11 @@ data class GeminiCustomPalette(
     val voiceCircleBg: Color,    // #1D2667 (Deep navy voice button)
     val voiceCircleIcon: Color,  // #8AB4F8 (Speaking-person wave icon)
     val accentGemini: Color,     // #8AB4F8
-    val accentKindred: Color,    // #E3B27D
+    val accentKindred: Color,    // #3185FF
     val accentSage: Color,       // #81C995
     val accentOpenAi: Color,     // #65C9A8
     val accentDanger: Color,     // #F28B82
-    val genesisGold: Color,      // #F2C97D
+    val genesisGold: Color,      // #8AB4F8 (repurposed to soft Gemini blue — zero yellow)
     val searchHighlight: Color,
 
     // Compatibility aliases so existing sheets keep working seamlessly
@@ -86,11 +86,11 @@ val PureBlackPalette = GeminiCustomPalette(
     voiceCircleBg = Color(0xFF1D2667),
     voiceCircleIcon = Color(0xFF8AB4F8),
     accentGemini = Color(0xFF8AB4F8),
-    accentKindred = Color(0xFFE3B27D),
+    accentKindred = Color(0xFF3185FF),
     accentSage = Color(0xFF81C995),
     accentOpenAi = Color(0xFF65C9A8),
     accentDanger = Color(0xFFF28B82),
-    genesisGold = Color(0xFFF2C97D),
+    genesisGold = Color(0xFF8AB4F8),
     searchHighlight = Color(0x663185FF),
 )
 
@@ -107,12 +107,12 @@ val WarmDimPalette = GeminiCustomPalette(
     voiceCircleBg = Color(0xFF222A5E),
     voiceCircleIcon = Color(0xFF9DC0F9),
     accentGemini = Color(0xFF9DC0F9),
-    accentKindred = Color(0xFFE3B27D),
+    accentKindred = Color(0xFF4C94FF),
     accentSage = Color(0xFF8FB8A2),
     accentOpenAi = Color(0xFF6CC7A8),
     accentDanger = Color(0xFFE6857D),
-    genesisGold = Color(0xFFF2C97D),
-    searchHighlight = Color(0x66E3B27D),
+    genesisGold = Color(0xFF9DC0F9),
+    searchHighlight = Color(0x663185FF),
 )
 
 // Backwards-compatible aliases
@@ -175,9 +175,9 @@ object Haptics {
 
 fun temperamentAccent(temperamentId: String, palette: GeminiCustomPalette): Color = when (temperamentId) {
     "rain_cedar" -> palette.accentSage
-    "flint_iron" -> palette.brandBlue
-    "spark" -> Color(0xFFC89BFF)
-    else -> palette.accentKindred
+    "flint_iron" -> palette.voiceCircleIcon
+    "spark" -> Color(0xFF9B72CB)
+    else -> palette.brandBlue
 }
 
 /**

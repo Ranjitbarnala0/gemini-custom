@@ -147,11 +147,11 @@ fun LiveCompanionScreen(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(CircleShape)
-                    .background(accent)
+                    .background(palette.brandBlue)
                     .clickable { onTapSpeak() },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Mic, "Speak", tint = palette.bgCanvas, modifier = Modifier.size(32.dp))
+                Icon(Icons.Rounded.Mic, "Speak", tint = Color.White, modifier = Modifier.size(32.dp))
             }
             Box(
                 modifier = Modifier

@@ -54,8 +54,8 @@ fun TurnMinimapRail(
                     .padding(horizontal = 12.dp, vertical = 9.dp),
             ) {
                 val badge = when {
-                    s.node.isGenesis -> "GENESIS · #1"
-                    s.node.isPinned -> "PINNED · #${s.node.turnIndex}"
+                    s.node.isGenesis -> "START"
+                    s.node.isPinned -> "PINNED"
                     else -> "${s.node.role.uppercase()} · #${s.node.turnIndex}"
                 }
                 Text(
@@ -106,8 +106,8 @@ fun TurnMinimapRail(
                 val y = if (slots.size == 1) h / 2f else (idx.toFloat() / slots.lastIndex) * h
                 val isCurrent = idx == activeTurnIndex || (isDragging && idx == previewIdx)
                 val color = when {
-                    slot.node.isGenesis -> palette.genesisGold
-                    slot.node.isPinned -> palette.brandBlue
+                    slot.node.isGenesis -> palette.brandBlue
+                    slot.node.isPinned -> palette.voiceCircleIcon
                     slot.siblingCount > 1 -> palette.accentSage
                     slot.node.contentMd.contains("```") -> palette.accentGemini
                     else -> palette.textSecondary.copy(alpha = 0.28f)

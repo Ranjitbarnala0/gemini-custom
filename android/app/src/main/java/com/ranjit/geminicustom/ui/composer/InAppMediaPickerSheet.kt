@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -131,7 +132,7 @@ fun InAppMediaPickerSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Image, null, tint = palette.accentKindred)
+                Icon(Icons.Rounded.Image, null, tint = palette.brandBlue)
                 Spacer(Modifier.width(8.dp))
                 Text("In-App Media Picker", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, modifier = Modifier.weight(1f))
                 OutlinedButton(onClick = { docLauncher.launch(arrayOf("application/pdf", "text/*", "application/json")) }) {
@@ -158,7 +159,7 @@ fun InAppMediaPickerSheet(
                     )
                     Button(
                         onClick = { permLauncher.launch(permission) },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accentKindred, contentColor = palette.bgCanvas),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
                     ) {
                         Text("Allow Photo Grid")
                     }
@@ -180,7 +181,7 @@ fun InAppMediaPickerSheet(
                                 .clip(RoundedCornerShape(10.dp))
                                 .border(
                                     width = if (isSel) 2.5.dp else 0.dp,
-                                    color = if (isSel) palette.accentKindred else palette.surfaceBase,
+                                    color = if (isSel) palette.brandBlue else palette.surfaceBase,
                                     shape = RoundedCornerShape(10.dp),
                                 )
                                 .clickable {
@@ -197,7 +198,7 @@ fun InAppMediaPickerSheet(
                                 Icon(
                                     Icons.Rounded.CheckCircle,
                                     null,
-                                    tint = palette.accentKindred,
+                                    tint = palette.brandBlue,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .padding(6.dp)
@@ -215,7 +216,7 @@ fun InAppMediaPickerSheet(
                             onDismiss()
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accentKindred, contentColor = palette.bgCanvas),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
                     ) {
                         Text("Attach ${selected.size} Item(s)")
                     }

@@ -23,7 +23,7 @@ TEMPERAMENTS: dict[str, dict[str, Any]] = {
         "id": "kindred",
         "name": "Kindred Architect",
         "tagline": "Grounded co-builder · dry understatement · loyal continuity",
-        "accent_hex": "#E3B27D",
+        "accent_hex": "#3185FF",
         "tts_voice": "Charon",
         "tts_style": "calm, grounded, low-register, natural understatement, unhurried conversational warmth",
         "live_voice": "Fola",
@@ -104,7 +104,7 @@ def compile_soul_instruction(
         )
 
     tool_protocol = (
-        "## Memory & Search Protocol\n"
+        "Memory and Search Protocol:\n"
         "- Your context is fed with maximum verbatim density across Zones 0–5, including Turn #1 (Genesis) locked permanently in Zone 3.\n"
         "- When tool calling is enabled, proactively call `search_current_chat`, `read_current_chat_turns`, `search_memory_vault`, "
         "`read_memory_file`, or `search_past_conversations` whenever verifying exact wording, archived middle turns, or older projects.\n"
@@ -112,13 +112,12 @@ def compile_soul_instruction(
     )
 
     return (
-        f"# Gemini Custom — Zone 0 Soul Constitution\n\n"
-        f"{ANTI_SLOP_CONSTITUTION}\n"
-        f"## Active Temperament\n{nature_block}\n\n"
-        f"### Quantitative Cadence Hints\n"
-        f"- Candor: {vec['candor']:.2f} | Stillness: {vec['stillness']:.2f} | Dry Wit: {vec['dry_wit']:.2f} | "
-        f"Expansiveness: {vec['expansiveness']:.2f} | Pushback: {vec['pushback']:.2f} | Attunement: {vec['attunement']:.2f}\n\n"
-        f"{tool_protocol}\n\n"
+        f"<soul_constitution>\n{ANTI_SLOP_CONSTITUTION.strip()}\n</soul_constitution>\n\n"
+        f"<active_temperament>\n{nature_block}\n"
+        f"Candor: {vec['candor']:.2f} | Stillness: {vec['stillness']:.2f} | Dry Wit: {vec['dry_wit']:.2f} | "
+        f"Expansiveness: {vec['expansiveness']:.2f} | Pushback: {vec['pushback']:.2f} | Attunement: {vec['attunement']:.2f}\n"
+        f"</active_temperament>\n\n"
+        f"<memory_protocol>\n{tool_protocol}\n</memory_protocol>\n\n"
         f"{register_directive(register)}"
     )
 

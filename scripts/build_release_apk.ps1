@@ -12,10 +12,14 @@ if (-not (Test-Path $GradleBin)) {
 Set-Location $AndroidDir
 & $GradleBin testDebugUnitTest assembleRelease --no-daemon
 
+$GradleFile = Join-Path $AndroidDir "app\build.gradle.kts"
+$VerMatch = [regex]::Match((Get-Content $GradleFile -Raw), 'versionName\s*=\s*"([^"]+)"')
+$Version = if ($VerMatch.Success) { $VerMatch.Groups[1].Value } else { "2.3.0" }
+
 $BuildRoot = Join-Path $env:LOCALAPPDATA "GeminiCustomAndroidBuild\app\outputs\apk\release"
 $ReleaseApk = Join-Path $BuildRoot "app-release.apk"
 if (Test-Path $ReleaseApk) {
-    $Dest = Join-Path $Root "GeminiCustom-v2.0.0-release.apk"
+    $Dest = Join-Path $Root "GeminiCustom-v$Version-release.apk"
     Copy-Item $ReleaseApk $Dest -Force
     Write-Host "Release APK exported -> $Dest" -ForegroundColor Green
 } else {

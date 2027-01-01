@@ -540,16 +540,71 @@ class GatewayApiClient {
         }
     }
 
-    suspend fun synthesizeTtsWav(url: String, token: String, text: String, temperamentId: String): Result<ByteArray> = withContext(Dispatchers.IO) {
+    suspend fun saveAccountLabel(url: String, token: String, provider: String, label: String): Result<AccountLabelResponse> = withContext(Dispatchers.IO) {
         runCatching {
-            val body = """{"text":${json.encodeToString(text)},"temperament_id":${json.encodeToString(temperamentId)}}"""
-            val req = Request.Builder().url("${baseUrl(url)}/v1/voice/tts/stream").auth(token).post(body.toRequestBody(jsonMedia)).build()
+            val body = json.encodeToString(AccountLabelRequest(provider, label.trim()))
+            val req = Request.Builder()
+                .url("${baseUrl(url)}/v1/auth/account-label")
+                .auth(token)
+                .post(body.toRequestBody(jsonMedia))
+                .build()
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("TTS HTTP ${resp.code}")
-                resp.body?.bytes() ?: error("Empty TTS audio")
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString(AccountLabelResponse.serializer(), resp.body!!.string())
             }
         }
     }
+
+    suspend fun organizeMemoryText(url: String, token: String, text: String, sourceLabel: String = "Direct Memory Paste"): Result<MemoryOrganizeResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = json.encodeToString(MemoryOrganizeRequestDto(text, sourceLabel))
+            val req = Request.Builder()
+                .url("${baseUrl(url)}/v1/memory/organize")
+                .auth(token)
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString(MemoryOrganizeResponse.serializer(), resp.body!!.string())
+            }
+        }
+    }
+
+    suspend fun listVoices(url: String, token: String): Result<List<VoiceOptionDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${baseUrl(url)}/v1/voice/voices")
+                .auth(token)
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString(VoicesListResponse.serializer(), resp.body!!.string()).voices
+            }
+        }
+    }
+
+    suspend fun synthesizeTtsAudio(
+        url: String,
+        token: String,
+        text: String,
+        temperamentId: String,
+        voiceId: String = "andrew",
+    ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = """{"text":${json.encodeToString(text)},"temperament_id":${json.encodeToString(temperamentId)},"voice_id":${json.encodeToString(voiceId)}}"""
+            val req = Request.Builder().url("${baseUrl(url)}/v1/voice/tts/stream").auth(token).post(body.toRequestBody(jsonMedia)).build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("TTS HTTP ${resp.code}")
+                val bytes = resp.body?.bytes() ?: error("Empty TTS audio")
+                val ctype = resp.header("Content-Type") ?: "audio/mpeg"
+                bytes to ctype
+            }
+        }
+    }
+
+    suspend fun synthesizeTtsWav(url: String, token: String, text: String, temperamentId: String): Result<ByteArray> =
+        synthesizeTtsAudio(url, token, text, temperamentId).map { it.first }
 
     suspend fun uploadMedia(url: String, token: String, filename: String, mimeType: String, bytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
         runCatching {

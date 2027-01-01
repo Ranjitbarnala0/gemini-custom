@@ -79,7 +79,7 @@ fun ArtifactCanvasSheet(
                     Spacer(Modifier.width(6.dp))
                 }
                 IconButton(onClick = { onSaveToVault(language, code) }) {
-                    Icon(Icons.Rounded.BookmarkAdd, "Save to Vault", tint = palette.accentKindred)
+                    Icon(Icons.Rounded.BookmarkAdd, "Save to Vault", tint = palette.brandBlue)
                 }
                 IconButton(onClick = { clipboard.setText(AnnotatedString(code)) }) {
                     Icon(Icons.Rounded.ContentCopy, "Copy", tint = palette.textSecondary)
@@ -114,9 +114,8 @@ fun ArtifactCanvasSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(380.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(palette.surfaceCode)
-                        .border(1.dp, palette.hairline, RoundedCornerShape(14.dp))
                         .verticalScroll(rememberScrollState())
                         .horizontalScroll(rememberScrollState())
                         .padding(12.dp),

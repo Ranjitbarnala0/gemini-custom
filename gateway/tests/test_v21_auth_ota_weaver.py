@@ -105,13 +105,13 @@ def isolated_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     test_db.close()
 
 
-def test_health_version_220(isolated_gateway):
+def test_health_version_230(isolated_gateway):
     client, *_ = isolated_gateway
     resp = client.get("/v1/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["version"] == "2.2.0"
+    assert body["version"] == "2.3.0"
 
 
 def test_device_code_regex_ignores_words_and_auto_pairing(isolated_gateway):
@@ -451,3 +451,81 @@ def test_ota_semver_latest_and_download_local_and_github(isolated_gateway, tmp_p
         assert r_gh.status_code == 200
         assert r_gh.json()["source"] == "github"
         assert r_gh.json()["version_code"] == 220
+
+
+def test_v230_voices_clean_tts_and_memory_organizer(isolated_gateway, auth_headers):
+    import io
+    import zipfile
+    from app.voice.voice_service import _clean_text_for_speech
+
+    client, v, *_ = isolated_gateway
+
+    # 1) Voice catalog endpoint
+    rv = client.get("/v1/voice/voices", headers=auth_headers)
+    assert rv.status_code == 200
+    voices = rv.json()["voices"]
+    assert len(voices) >= 6
+    assert any(x["id"] == "andrew" and "MultilingualNeural" in x["edge_voice"] for x in voices)
+
+    # 2) Speech markdown cleaner removes hashtags and summarizes code fences
+    raw_md = "### Summary\nHere is **clean** text.\n```kotlin\nfun main() {}\n```\nSee [Docs](https://example.com)."
+    cleaned = _clean_text_for_speech(raw_md)
+    assert "#" not in cleaned
+    assert "**" not in cleaned
+    assert "kotlin code snippet" in cleaned
+    assert "Docs" in cleaned
+    assert "https://" not in cleaned
+
+    # 3) Direct memory paste auto-organizer classifies across Identity, Bond & Habits
+    ro = client.post(
+        "/v1/memory/organize",
+        headers=auth_headers,
+        json={
+            "source_label": "Onboarding Note",
+            "text": (
+                "### About Me\n"
+                "My name is Ranjit and my goal is building native Android tools.\n"
+                "Talk to me with direct honest pushback and zero fluff.\n"
+                "My daily workflow uses Windows 11, HyperOS phone, and Gradle.\n"
+            ),
+        },
+    )
+    assert ro.status_code == 200
+    body = ro.json()
+    assert body["facts_woven"] >= 3
+    assert "00_CORE_IDENTITY.md" in body["organized_dossiers"]
+    assert "01_COMPANION_BOND.md" in body["organized_dossiers"]
+    assert "02_HABITS_AND_WORKFLOWS.md" in body["organized_dossiers"]
+    assert "###" not in v.read_doc("00_CORE_IDENTITY.md").body
+
+    # 4) Zip export auto-organization
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        zf.writestr("notes/my_prefs.txt", "My background is software engineering and I live in India.\n")
+    rz = client.post(
+        "/v1/memory/import",
+        headers=auth_headers,
+        files={"file": ("export.zip", zbuf.getvalue(), "application/zip")},
+    )
+    assert rz.status_code == 200
+    assert rz.json()["count"] == 1
+    assert rz.json()["facts_woven"] >= 1
+
+
+def test_v230_account_label_and_agy_usage_parser(isolated_gateway, auth_headers):
+    client, *_ = isolated_gateway
+    r_save = client.post(
+        "/v1/auth/account-label",
+        headers=auth_headers,
+        json={"provider": "openai_sub", "account_label": "user@example.com"},
+    )
+    assert r_save.status_code == 200
+    assert r_save.json()["account_label"] == "user@example.com"
+
+    usage_sample = (
+        "Gemini Models\tWeekly Limit Remaining\t18%\t2027-01-03T12:07:45Z\n"
+        "Claude and GPT models\tWeekly Limit Remaining\t100%\n"
+    )
+    parsed = auth_routes._parse_agy_usage_lines(usage_sample)
+    assert "Gemini Weekly: 18%" in parsed
+    assert "Claude/GPT Weekly: 100%" in parsed

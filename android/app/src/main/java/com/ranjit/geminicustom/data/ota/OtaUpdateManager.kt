@@ -47,8 +47,13 @@ class OtaUpdateManager(
     private val targetApkFile: File
         get() = File(otaDir, "GeminiCustom-update.apk")
 
-    suspend fun checkForUpdates(gatewayUrl: String, bearerToken: String, githubRepo: String = "Ranjitbarnala0/gemini-custom") {
-        _phase.value = OtaPhase.Checking
+    suspend fun checkForUpdates(
+        gatewayUrl: String,
+        bearerToken: String,
+        githubRepo: String = "Ranjitbarnala0/gemini-custom",
+        silent: Boolean = false,
+    ) {
+        if (!silent) _phase.value = OtaPhase.Checking
 
         // 1. Try Gateway first
         val gatewayInfo = if (gatewayUrl.isNotBlank()) {
@@ -105,7 +110,7 @@ class OtaUpdateManager(
         }
     }
 
-    suspend fun downloadUpdate(info: OtaLatestResponse, bearerToken: String) {
+    suspend fun downloadUpdate(info: OtaLatestResponse, bearerToken: String, autoInstall: Boolean = false) {
         _phase.value = OtaPhase.Downloading(info, 0)
         api.downloadFileWithProgress(
             downloadUrl = info.downloadUrl,
@@ -117,9 +122,16 @@ class OtaUpdateManager(
             },
         ).onSuccess { apk ->
             _phase.value = OtaPhase.ReadyToInstall(info, apk)
+            if (autoInstall) {
+                installApk(apk)
+            }
         }.onFailure { err ->
             _phase.value = OtaPhase.Error("Download failed: ${err.localizedMessage ?: "network error"}")
         }
+    }
+
+    suspend fun downloadAndInstall(info: OtaLatestResponse, bearerToken: String) {
+        downloadUpdate(info, bearerToken, autoInstall = true)
     }
 
     fun installApk(apkFile: File): Boolean {

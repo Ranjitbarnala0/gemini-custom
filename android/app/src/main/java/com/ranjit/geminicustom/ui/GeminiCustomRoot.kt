@@ -11,8 +11,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,23 +39,36 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,13 +97,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ranjit.geminicustom.audio.AudioPlayerState
 import com.ranjit.geminicustom.data.local.ChatNodeEntity
+import com.ranjit.geminicustom.data.ota.OtaPhase
+import com.ranjit.geminicustom.data.remote.ModelEntryDto
 import com.ranjit.geminicustom.domain.BranchSlot
 import com.ranjit.geminicustom.domain.DagNavigator
 import com.ranjit.geminicustom.domain.markdown.IncrementalMarkdownParser
+import com.ranjit.geminicustom.domain.markdown.MarkdownBlock
 import com.ranjit.geminicustom.ui.artifacts.ArtifactCanvasSheet
 import com.ranjit.geminicustom.ui.chat.ChatSearchFilter
 import com.ranjit.geminicustom.ui.chat.InChatSearchBar
+import com.ranjit.geminicustom.ui.chat.ListenSelectionContainer
 import com.ranjit.geminicustom.ui.chat.MarkdownBlockView
 import com.ranjit.geminicustom.ui.chat.TurnMinimapRail
 import com.ranjit.geminicustom.ui.composer.FloatingPillComposer
@@ -122,7 +142,7 @@ private enum class RootScreen {
     LIVE_CALL,
 }
 
-@OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
+@OptIn(ExperimentalMaterial3Api::class, FlowPreview::class, ExperimentalFoundationApi::class)
 @Composable
 fun GeminiCustomRoot(vm: MainViewModel) {
     val prefs by vm.prefs.collectAsState()
@@ -146,6 +166,9 @@ fun GeminiCustomRoot(vm: MainViewModel) {
     val lastModelCaption by vm.lastModelCaption.collectAsState()
     val isGatewayOnline by vm.isGatewayOnline.collectAsState()
     val githubVer by vm.githubSyncedVersion.collectAsState()
+    val otaPhase by vm.otaPhase.collectAsState()
+    val authStatus by vm.authStatus.collectAsState()
+    val importStatus by vm.importStatus.collectAsState()
 
     val themeMode = SurfaceThemeMode.fromId(prefs.themeMode)
     val activeTemp = activeConv?.temperamentId ?: prefs.defaultTemperament
@@ -404,6 +427,8 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                             gatewayUrl = prefs.gatewayUrl,
                                             bearerToken = prefs.bearerToken,
                                             temperamentId = activeTemp,
+                                            voiceId = prefs.voiceId,
+                                            clipTitle = "Full response",
                                         )
                                     },
                                 )
@@ -451,31 +476,110 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                     )
                 }
 
-                // Compact Audio Mini-Player when speaking
-                if (audioState.isPlaying) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = PdfSpacing.ScreenHorizontal, vertical = 4.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(palette.surfaceCard)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.GraphicEq, null, tint = palette.voiceCircleIcon, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            audioState.activeTextPreview.ifBlank { "Reading reply…" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = { vm.voiceController.stop() }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Stop, "Stop audio", tint = palette.accentDanger, modifier = Modifier.size(18.dp))
+                // Top-of-Chat 1-Click Auto-OTA Update Banner
+                when (val ph = otaPhase) {
+                    is OtaPhase.UpdateAvailable -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PdfSpacing.ScreenHorizontal, vertical = 4.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(palette.surfaceCard)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, null, tint = palette.brandBlue, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "Update v${ph.info.latestVersion} available",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "Update",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(palette.brandBlue)
+                                    .clickable { vm.triggerOneClickUpdate() }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
                         }
                     }
+                    is OtaPhase.Downloading -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PdfSpacing.ScreenHorizontal, vertical = 4.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(palette.surfaceCard)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "Updating to v${ph.info.latestVersion} · ${ph.progressPct}%",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textPrimary,
+                            )
+                            LinearProgressIndicator(
+                                progress = { ph.progressPct / 100f },
+                                color = palette.brandBlue,
+                                trackColor = palette.surfaceBubble,
+                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                            )
+                        }
+                    }
+                    is OtaPhase.ReadyToInstall -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PdfSpacing.ScreenHorizontal, vertical = 4.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(palette.surfaceCard)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, null, tint = palette.accentSage, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "Update v${ph.info.latestVersion} ready to install",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "Install",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(palette.brandBlue)
+                                    .clickable { vm.triggerOneClickUpdate() }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+
+                // Compact Audio Scrubber Bar docked at top when an audio clip is active
+                if (audioState.isActive && activeSlots.none { it.node.id == audioState.activeNodeId }) {
+                    AudioScrubberCard(
+                        state = audioState,
+                        onTogglePlayPause = {
+                            if (audioState.isPlaying) vm.voiceController.pause() else vm.voiceController.resume()
+                        },
+                        onSeekTo = { vm.voiceController.seekTo(it) },
+                        onSeekBy = { vm.voiceController.seekBy(it) },
+                        onCycleSpeed = {
+                            val next = nextPlaybackSpeed(audioState.speed)
+                            vm.updateVoiceSettings(prefs.autoSpeakReplies, next, prefs.voiceId)
+                        },
+                        onClose = { vm.voiceController.stop() },
+                        modifier = Modifier.padding(horizontal = PdfSpacing.ScreenHorizontal, vertical = 4.dp),
+                    )
                 }
 
                 // Main Content Viewport + Bottom Gradient + Scroll-to-Bottom Button
@@ -574,21 +678,14 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                     color = palette.textPrimary,
                                                 )
                                             }
-                                            if (node.isGenesis || slot.siblingCount > 1 || node.status == "queued") {
+                                            if (slot.siblingCount > 1 || node.status == "queued") {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                     modifier = Modifier.padding(end = 6.dp),
                                                 ) {
                                                     if (node.status == "queued") {
-                                                        Text("Queued offline", style = MaterialTheme.typography.labelSmall, color = palette.genesisGold)
-                                                    }
-                                                    if (node.isGenesis) {
-                                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                                            Icon(Icons.Rounded.Lock, null, tint = palette.textSecondary, modifier = Modifier.size(11.dp))
-                                                            Spacer(Modifier.width(3.dp))
-                                                            Text("Turn #1", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                                                        }
+                                                        Text("Queued offline", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                                                     }
                                                     if (slot.siblingCount > 1) {
                                                         BranchSwitcher(slot) { vm.switchBranch(it) }
@@ -598,7 +695,93 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                         }
                                     }
                                 } else {
-                                    // Full-width editorial assistant reply (Screenshot 1: 24.dp margins, NO bubble)
+                                    // Assistant Header Row: Sparkle left + BIG 42.dp right-aligned Speaker button
+                                    val blocks = IncrementalMarkdownParser.parse(node.id, node.contentMd)
+                                    val isAudioForNode = audioState.activeNodeId == node.id && audioState.isActive
+                                    item(key = "${node.id}:hdr", contentType = "ast_header") {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = PdfSpacing.ReplyHorizontal)
+                                                .padding(top = 10.dp, bottom = 2.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    PdfIcons.SparkleStar,
+                                                    contentDescription = null,
+                                                    tint = palette.brandBlue,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Spacer(Modifier.weight(1f))
+                                                if (node.contentMd.isNotBlank()) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(42.dp)
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                if (isAudioForNode) palette.voiceCircleBg else palette.surfaceCard
+                                                            )
+                                                            .clickable {
+                                                                Haptics.confirm(view)
+                                                                vm.voiceController.togglePlayPause(node.id) {
+                                                                    vm.voiceController.playMarkdown(
+                                                                        nodeId = node.id,
+                                                                        markdown = node.contentMd,
+                                                                        gatewayUrl = prefs.gatewayUrl,
+                                                                        bearerToken = prefs.bearerToken,
+                                                                        temperamentId = activeTemp,
+                                                                        voiceId = prefs.voiceId,
+                                                                        clipTitle = "Full response",
+                                                                    )
+                                                                }
+                                                            },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        when {
+                                                            isAudioForNode && audioState.isLoading -> CircularProgressIndicator(
+                                                                modifier = Modifier.size(18.dp),
+                                                                color = palette.voiceCircleIcon,
+                                                                strokeWidth = 2.dp,
+                                                            )
+                                                            isAudioForNode && audioState.isPlaying -> Icon(
+                                                                Icons.Rounded.Pause,
+                                                                contentDescription = "Pause response",
+                                                                tint = palette.voiceCircleIcon,
+                                                                modifier = Modifier.size(22.dp),
+                                                            )
+                                                            else -> Icon(
+                                                                Icons.AutoMirrored.Rounded.VolumeUp,
+                                                                contentDescription = "Listen to response",
+                                                                tint = if (isAudioForNode) palette.voiceCircleIcon else palette.textPrimary,
+                                                                modifier = Modifier.size(22.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (isAudioForNode) {
+                                                AudioScrubberCard(
+                                                    state = audioState,
+                                                    onTogglePlayPause = {
+                                                        if (audioState.isPlaying) vm.voiceController.pause() else vm.voiceController.resume()
+                                                    },
+                                                    onSeekTo = { vm.voiceController.seekTo(it) },
+                                                    onSeekBy = { vm.voiceController.seekBy(it) },
+                                                    onCycleSpeed = {
+                                                        val next = nextPlaybackSpeed(audioState.speed)
+                                                        vm.updateVoiceSettings(prefs.autoSpeakReplies, next, prefs.voiceId)
+                                                    },
+                                                    onClose = { vm.voiceController.stop() },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Full-width editorial assistant reply (24.dp margins, Select-Part-to-Listen + Section menu)
                                     if (node.status == "streaming" && node.contentMd.isEmpty()) {
                                         item(key = "${node.id}:thinking", contentType = "thinking") {
                                             Row(
@@ -621,23 +804,96 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                             }
                                         }
                                     }
-                                    val blocks = IncrementalMarkdownParser.parse(node.id, node.contentMd)
                                     items(
                                         items = blocks,
                                         key = { it.blockKey },
                                         contentType = { it.contentType },
                                     ) { block ->
-                                        Box(modifier = Modifier.padding(horizontal = PdfSpacing.ReplyHorizontal)) {
-                                            MarkdownBlockView(
-                                                block = block,
-                                                searchQuery = if (showSearch && !searchSemantic) searchQuery else "",
-                                                accent = palette.brandBlue,
-                                                onOpenArtifact = { lang, code -> artifactTarget = lang to code },
-                                            )
+                                        val blockIndex = blocks.indexOf(block)
+                                        var showBlockListenMenu by remember { mutableStateOf(false) }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = PdfSpacing.ReplyHorizontal)
+                                                .combinedClickable(
+                                                    onClick = {},
+                                                    onLongClick = {
+                                                        if (blocks.size >= 2) {
+                                                            Haptics.segment(view)
+                                                            showBlockListenMenu = true
+                                                        }
+                                                    },
+                                                ),
+                                        ) {
+                                            ListenSelectionContainer(
+                                                onListenSelectedText = { selected ->
+                                                    Haptics.confirm(view)
+                                                    vm.voiceController.playText(
+                                                        nodeId = node.id,
+                                                        rawText = selected,
+                                                        clipTitle = "Selected passage",
+                                                        gatewayUrl = prefs.gatewayUrl,
+                                                        bearerToken = prefs.bearerToken,
+                                                        temperamentId = activeTemp,
+                                                        voiceId = prefs.voiceId,
+                                                    )
+                                                },
+                                            ) {
+                                                MarkdownBlockView(
+                                                    block = block,
+                                                    searchQuery = if (showSearch && !searchSemantic) searchQuery else "",
+                                                    accent = palette.brandBlue,
+                                                    onOpenArtifact = { lang, code -> artifactTarget = lang to code },
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = showBlockListenMenu,
+                                                onDismissRequest = { showBlockListenMenu = false },
+                                                containerColor = palette.surfaceCard,
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Listen to this section", color = palette.textPrimary) },
+                                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, tint = palette.brandBlue, modifier = Modifier.size(18.dp)) },
+                                                    onClick = {
+                                                        showBlockListenMenu = false
+                                                        val sectionText = extractBlockPlainText(block)
+                                                        if (sectionText.isNotBlank()) {
+                                                            vm.voiceController.playText(
+                                                                nodeId = node.id,
+                                                                rawText = sectionText,
+                                                                clipTitle = "Section ${blockIndex + 1}",
+                                                                gatewayUrl = prefs.gatewayUrl,
+                                                                bearerToken = prefs.bearerToken,
+                                                                temperamentId = activeTemp,
+                                                                voiceId = prefs.voiceId,
+                                                            )
+                                                        }
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Listen from here to end", color = palette.textPrimary) },
+                                                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = palette.brandBlue, modifier = Modifier.size(18.dp)) },
+                                                    onClick = {
+                                                        showBlockListenMenu = false
+                                                        val fromHere = blocks.drop(blockIndex).joinToString("\n\n") { extractBlockPlainText(it) }
+                                                        if (fromHere.isNotBlank()) {
+                                                            vm.voiceController.playText(
+                                                                nodeId = node.id,
+                                                                rawText = fromHere,
+                                                                clipTitle = "From section ${blockIndex + 1}",
+                                                                gatewayUrl = prefs.gatewayUrl,
+                                                                bearerToken = prefs.bearerToken,
+                                                                temperamentId = activeTemp,
+                                                                voiceId = prefs.voiceId,
+                                                            )
+                                                        }
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
 
-                                    // Inline #1C1C1C source chip + subtle action strip
+                                    // Inline #1C1C1C source chip + subtle action strip (no tiny redundant speaker)
                                     item(key = "${node.id}:ftr", contentType = "ast_actions") {
                                         val sourceChip = remember(node.contextManifestJson) {
                                             extractSourceChipLabel(node.contextManifestJson)
@@ -675,21 +931,6 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                 IconButton(
                                                     onClick = {
                                                         Haptics.confirm(view)
-                                                        vm.voiceController.playMarkdown(
-                                                            nodeId = node.id,
-                                                            markdown = node.contentMd,
-                                                            gatewayUrl = prefs.gatewayUrl,
-                                                            bearerToken = prefs.bearerToken,
-                                                            temperamentId = activeTemp,
-                                                        )
-                                                    },
-                                                    modifier = Modifier.size(30.dp),
-                                                ) {
-                                                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, "Read aloud", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
-                                                }
-                                                IconButton(
-                                                    onClick = {
-                                                        Haptics.confirm(view)
                                                         clipboard.setText(AnnotatedString(node.contentMd))
                                                     },
                                                     modifier = Modifier.size(30.dp),
@@ -706,7 +947,7 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                                     Icon(
                                                         Icons.Rounded.PushPin,
                                                         "Pin to Zone 3",
-                                                        tint = if (node.isPinned) palette.genesisGold else palette.textSecondary,
+                                                        tint = if (node.isPinned) palette.brandBlue else palette.textSecondary,
                                                         modifier = Modifier.size(15.dp),
                                                     )
                                                 }
@@ -736,17 +977,19 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                             }
                         }
 
-                        // Subtle right-edge haptic Turn Minimap Rail for long threads
-                        TurnMinimapRail(
-                            slots = activeSlots,
-                            activeTurnIndex = 0,
-                            onScrubToSlot = { slot ->
-                                val sIdx = activeSlots.indexOfFirst { it.node.id == slot.node.id }
-                                val row = slotFirstRowIndex[sIdx] ?: 0
-                                scope.launch { listState.scrollToItem(row) }
-                            },
-                            modifier = Modifier.align(Alignment.CenterEnd),
-                        )
+                        // Turn Minimap Rail shown only during in-chat search so default canvas stays pure black
+                        if (showSearch) {
+                            TurnMinimapRail(
+                                slots = activeSlots,
+                                activeTurnIndex = 0,
+                                onScrubToSlot = { slot ->
+                                    val sIdx = activeSlots.indexOfFirst { it.node.id == slot.node.id }
+                                    val row = slotFirstRowIndex[sIdx] ?: 0
+                                    scope.launch { listState.scrollToItem(row) }
+                                },
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                            )
+                        }
                     }
 
                     // Bottom black gradient fade matching Screenshot 1
@@ -858,12 +1101,14 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                         commits = commits,
                         beliefs = beliefs,
                         statusBanner = vaultStatus,
+                        importStatus = importStatus,
                         activeEditPath = editingPath,
                         activeEditBody = editingBody,
                         activeDiffText = diffText,
                         onBack = { screen = RootScreen.CHAT },
                         onRefresh = { vm.refreshVault() },
                         onTriggerWeave = { vm.triggerWeave() },
+                        onUploadMemoryUri = { vm.importMemoryUri(it) },
                         onOpenFile = { vm.openVaultFile(it) },
                         onSaveFile = { path, body -> vm.saveVaultFile(path, body) },
                         onCloseFile = { vm.closeVaultEditor() },
@@ -917,49 +1162,132 @@ fun GeminiCustomRoot(vm: MainViewModel) {
             )
         }
         if (showModelSheet || regenTarget != null) {
+            val geminiGroup = models.filter { it.provider == "google-sub" }
+            val chatGptGroup = models.filter { it.provider == "openai-sub" }
+            val extraGroup = models.filter { it.provider !in setOf("google-sub", "openai-sub") && it.available }
+            val chatGptSignedIn = authStatus?.openaiSub?.authenticated == true
+
             ModalBottomSheet(
                 onDismissRequest = { showModelSheet = false; regenTarget = null },
                 containerColor = palette.surfaceCard,
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             ) {
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .height(420.dp)
+                        .padding(horizontal = 16.dp),
+                    contentPadding = PaddingValues(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        if (regenTarget != null) "Retry with another model" else "Choose model",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.textPrimary,
-                    )
-                    LazyColumn(modifier = Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(models, key = { "${it.provider}:${it.model}" }) { m ->
-                            val sel = prefs.defaultProvider == m.provider && prefs.defaultModel == m.model
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(if (sel) palette.brandBlue.copy(alpha = 0.18f) else palette.surfaceBubble)
-                                    .clickable {
-                                        val target = regenTarget
-                                        if (target != null) {
-                                            vm.regenerateWithModel(target, m.provider, m.model)
-                                            regenTarget = null
-                                        } else {
-                                            vm.selectModelAndPreset(m.provider, m.model, activeTemp, prefs.defaultDensityPreset)
-                                            showModelSheet = false
-                                        }
+                    item {
+                        Text(
+                            if (regenTarget != null) "Retry with another model" else "Choose model",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp, fontWeight = FontWeight.Medium),
+                            color = palette.textPrimary,
+                            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+                        )
+                    }
+                    if (geminiGroup.isNotEmpty()) {
+                        item {
+                            Text(
+                                "Gemini · Google AI Pro",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 2.dp),
+                            )
+                        }
+                        item {
+                            ModelGroupCard(
+                                models = geminiGroup,
+                                selectedProvider = prefs.defaultProvider,
+                                selectedModel = prefs.defaultModel,
+                                onSelect = { m ->
+                                    val target = regenTarget
+                                    if (target != null) {
+                                        vm.regenerateWithModel(target, m.provider, m.model)
+                                        regenTarget = null
+                                    } else {
+                                        vm.selectModelAndPreset(m.provider, m.model, activeTemp, prefs.defaultDensityPreset)
+                                        showModelSheet = false
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                },
+                            )
+                        }
+                    }
+                    if (chatGptGroup.isNotEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 12.dp, bottom = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(m.label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                                    Text("${m.tier} · ${m.context}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                Text(
+                                    "ChatGPT · Plus / Pro",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                    color = palette.textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!chatGptSignedIn) {
+                                    Text(
+                                        "Sign in",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.brandBlue,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(palette.brandBlue.copy(alpha = 0.16f))
+                                            .clickable {
+                                                showModelSheet = false
+                                                regenTarget = null
+                                                screen = RootScreen.SETTINGS
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
                                 }
-                                Text(m.provider, style = MaterialTheme.typography.labelSmall, color = palette.brandBlue)
                             }
+                        }
+                        item {
+                            ModelGroupCard(
+                                models = chatGptGroup,
+                                selectedProvider = prefs.defaultProvider,
+                                selectedModel = prefs.defaultModel,
+                                onSelect = { m ->
+                                    val target = regenTarget
+                                    if (target != null) {
+                                        vm.regenerateWithModel(target, m.provider, m.model)
+                                        regenTarget = null
+                                    } else {
+                                        vm.selectModelAndPreset(m.provider, m.model, activeTemp, prefs.defaultDensityPreset)
+                                        showModelSheet = false
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    if (extraGroup.isNotEmpty()) {
+                        item {
+                            Text(
+                                "Direct API & Local",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(start = 6.dp, top = 12.dp, bottom = 2.dp),
+                            )
+                        }
+                        item {
+                            ModelGroupCard(
+                                models = extraGroup,
+                                selectedProvider = prefs.defaultProvider,
+                                selectedModel = prefs.defaultModel,
+                                onSelect = { m ->
+                                    val target = regenTarget
+                                    if (target != null) {
+                                        vm.regenerateWithModel(target, m.provider, m.model)
+                                        regenTarget = null
+                                    } else {
+                                        vm.selectModelAndPreset(m.provider, m.model, activeTemp, prefs.defaultDensityPreset)
+                                        showModelSheet = false
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -1061,14 +1389,243 @@ private fun extractSourceChipLabel(manifestJson: String?): String? {
 }
 
 private fun shortenModelTitle(label: String): String = when {
+    label.contains("XHigh", ignoreCase = true) -> "Neon XHigh"
     label.contains("Neon", ignoreCase = true) -> "Neon High"
-    label.contains("Carbon", ignoreCase = true) -> "Carbon"
-    label.contains("Helium", ignoreCase = true) -> "Helium"
+    label.contains("Carbon", ignoreCase = true) -> "Gemini 4 Carbon"
+    label.contains("Helium", ignoreCase = true) -> "Gemini Helium"
+    label.contains("Hydrogen", ignoreCase = true) -> "Gemini 4 Hydrogen"
+    label.contains("Astra", ignoreCase = true) -> "GPT-6.3 Astra"
     label.contains("Codex", ignoreCase = true) || label.contains("OpenAI Plus", ignoreCase = true) -> "Codex Pro"
+    label.contains("Sonnet 5.5", ignoreCase = true) -> "Claude Sonnet 5.5"
+    label.contains("Opus 5.5", ignoreCase = true) -> "Claude Opus 5.5"
     label.contains("Pro", ignoreCase = true) && label.contains("Gemini", ignoreCase = true) -> "Gemini Pro"
     label.contains("Flash", ignoreCase = true) && label.contains("Gemini", ignoreCase = true) -> "Gemini Flash"
     label.contains("Subscription", ignoreCase = true) -> "Gemini"
-    else -> label.take(18)
+    else -> label.take(20)
+}
+
+private fun modelSubtitle(m: ModelEntryDto): String = when {
+    m.model.contains("neon-xhigh", ignoreCase = true) -> "Maximum reasoning depth · ${m.context}"
+    m.model == "agy-default" || m.model.contains("neon", ignoreCase = true) -> "Flagship reasoning & everyday intelligence · ${m.context}"
+    m.model.contains("carbon", ignoreCase = true) -> "Balanced speed and deep coding · ${m.context}"
+    m.model.contains("helium", ignoreCase = true) -> "Fast conversational & drafting · ${m.context}"
+    m.model.contains("hydrogen", ignoreCase = true) -> "Ultra-fast responses · ${m.context}"
+    m.model.contains("astra", ignoreCase = true) -> "OpenAI flagship reasoning · ${m.context}"
+    m.model.contains("codex", ignoreCase = true) -> "Agentic coding & analysis · ${m.context}"
+    m.model.contains("claude", ignoreCase = true) -> "Long-form writing & engineering · ${m.context}"
+    else -> "${m.context} context"
+}
+
+@Composable
+private fun ModelGroupCard(
+    models: List<ModelEntryDto>,
+    selectedProvider: String,
+    selectedModel: String,
+    onSelect: (ModelEntryDto) -> Unit,
+) {
+    val palette = LocalGcPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(palette.surfaceBubble),
+    ) {
+        models.forEachIndexed { idx, m ->
+            if (idx > 0) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 1.dp,
+                    color = palette.hairline,
+                )
+            }
+            val sel = selectedProvider == m.provider && selectedModel == m.model
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(62.dp)
+                    .clickable { onSelect(m) }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        m.label,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 17.sp,
+                            fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        modelSubtitle(m),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (sel) {
+                    Spacer(Modifier.width(8.dp))
+                    Icon(Icons.Rounded.CheckCircle, null, tint = palette.brandBlue, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioScrubberCard(
+    state: AudioPlayerState,
+    onTogglePlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onSeekBy: (Long) -> Unit,
+    onCycleSpeed: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalGcPalette.current
+    val dur = state.durationMs.coerceAtLeast(1L)
+    var draggingValue by remember { mutableStateOf<Float?>(null) }
+    val sliderFraction = draggingValue ?: (state.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    val displayPosMs = if (draggingValue != null) (draggingValue!! * dur).toLong() else state.positionMs
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(palette.surfaceCard)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.GraphicEq, null, tint = palette.voiceCircleIcon, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = state.clipTitle.ifBlank { "Studio Neural Audio" },
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = formatSpeedLabel(state.speed),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = palette.voiceCircleIcon,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.voiceCircleBg)
+                    .clickable { onCycleSpeed() }
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Rounded.Close, "Close audio player", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        Slider(
+            value = sliderFraction,
+            onValueChange = { draggingValue = it },
+            onValueChangeFinished = {
+                val target = draggingValue
+                draggingValue = null
+                if (target != null && state.durationMs > 0L) {
+                    onSeekTo((target * state.durationMs).toLong())
+                }
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = palette.brandBlue,
+                activeTrackColor = palette.brandBlue,
+                inactiveTrackColor = palette.hairline,
+            ),
+            modifier = Modifier.fillMaxWidth().height(24.dp),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = formatMs(displayPosMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                modifier = Modifier.width(42.dp),
+            )
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { onSeekBy(-10_000L) }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Replay10, "Back 10 seconds", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(palette.brandBlue)
+                    .clickable { onTogglePlayPause() },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (state.isLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Pause" else "Resume",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            IconButton(onClick = { onSeekBy(10_000L) }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Forward10, "Forward 10 seconds", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (state.durationMs > 0L) formatMs(state.durationMs) else "--:--",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                modifier = Modifier.width(42.dp),
+            )
+        }
+    }
+}
+
+private fun formatMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "$min:${sec.toString().padStart(2, '0')}"
+}
+
+private fun formatSpeedLabel(speed: Float): String = when {
+    speed >= 1.9f -> "2.0x"
+    speed >= 1.4f -> "1.5x"
+    speed >= 1.15f -> "1.25x"
+    speed <= 0.85f -> "0.75x"
+    else -> "1.0x"
+}
+
+private fun nextPlaybackSpeed(current: Float): Float = when {
+    current < 1.1f -> 1.25f
+    current < 1.4f -> 1.5f
+    current < 1.8f -> 2.0f
+    else -> 1.0f
+}
+
+private fun extractBlockPlainText(block: MarkdownBlock): String = when (block) {
+    is MarkdownBlock.Heading -> block.text
+    is MarkdownBlock.Paragraph -> block.text
+    is MarkdownBlock.BulletList -> block.items.joinToString(". ")
+    is MarkdownBlock.Quote -> block.text
+    is MarkdownBlock.CodeBlock -> "${block.language} code snippet."
+    is MarkdownBlock.MathBlock -> block.expression
+    is MarkdownBlock.TableBlock -> block.rows.joinToString(". ") { it.joinToString(", ") }
 }
 
 private fun temperamentLabel(id: String): String = when (id) {

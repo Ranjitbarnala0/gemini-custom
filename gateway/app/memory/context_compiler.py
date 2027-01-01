@@ -79,7 +79,7 @@ class ContextCompiler:
         z1_tokens = 0
         for doc in all_docs:
             if doc.always_include and z1_tokens + doc.token_count <= z12_cap:
-                z1_parts.append(f"### [ZONE 1 · {doc.title} ({doc.rel_path})]\n{doc.body.strip()}")
+                z1_parts.append(f'<core_identity title="{doc.title}" path="{doc.rel_path}">\n{doc.body.strip()}\n</core_identity>')
                 z1_tokens += doc.token_count
                 included_paths.add(doc.rel_path)
                 manifest_files.append(
@@ -97,7 +97,7 @@ class ContextCompiler:
             matches_pin = doc.rel_path in pinned_set or doc.file_id in pinned_set
             if (matches_project or matches_pin) and (z1_tokens + z2_tokens + doc.token_count <= z12_cap):
                 reason = "user_pinned" if matches_pin else "active_project"
-                z2_parts.append(f"### [ZONE 2 · {doc.title} ({doc.rel_path})]\n{doc.body.strip()}")
+                z2_parts.append(f'<project_dossier title="{doc.title}" path="{doc.rel_path}">\n{doc.body.strip()}\n</project_dossier>')
                 z2_tokens += doc.token_count
                 included_paths.add(doc.rel_path)
                 manifest_files.append(
@@ -116,7 +116,7 @@ class ContextCompiler:
             genesis = next((n for n in lineage if n.get("is_genesis")), lineage[0])
             genesis_node_id = genesis["id"]
             genesis_locked = True
-            gen_block = f"**[TURN #1 — GENESIS PROMPT (LOCKED, NEVER EVICTED)]**\n{genesis['content_md']}"
+            gen_block = f'<genesis_anchor locked="true">\n{genesis["content_md"]}\n</genesis_anchor>'
             gen_tok = estimate_tokens(gen_block)
             z3_parts.append(gen_block)
             z3_tokens += gen_tok
@@ -126,7 +126,7 @@ class ContextCompiler:
                 if node["id"] == genesis_node_id:
                     continue
                 if node.get("is_pinned"):
-                    pin_block = f"**[PINNED ANCHOR · TURN #{node['turn_index']} ({node['role']})]**\n{node['content_md']}"
+                    pin_block = f'<pinned_anchor turn="{node["turn_index"]}" role="{node["role"]}">\n{node["content_md"]}\n</pinned_anchor>'
                     pt = estimate_tokens(pin_block)
                     if z3_tokens + pt <= z3_cap:
                         z3_parts.append(pin_block)
@@ -137,7 +137,7 @@ class ContextCompiler:
         try:
             state_doc = self.vault.read_doc(state_rel)
             if state_doc.body.strip() and z3_tokens + state_doc.token_count <= z3_cap:
-                z3_parts.append(f"**[LIVE SESSION LEDGER · {state_rel}]**\n{state_doc.body.strip()}")
+                z3_parts.append(f'<session_ledger path="{state_rel}">\n{state_doc.body.strip()}\n</session_ledger>')
                 z3_tokens += state_doc.token_count
                 manifest_files.append(
                     {"path": state_rel, "title": "Session State Ledger", "zone": 3, "tokens": state_doc.token_count, "reason": "session_state"}
@@ -188,7 +188,7 @@ class ContextCompiler:
         z5_parts: list[str] = []
         z5_tokens = 0
         for item in recalled:
-            z5_parts.append(f"### [ZONE 5 RECALL · {item.title} ({item.rel_path})]\n{item.content.strip()}")
+            z5_parts.append(f'<recalled_memory title="{item.title}" path="{item.rel_path}">\n{item.content.strip()}\n</recalled_memory>')
             z5_tokens += item.token_count
             manifest_files.append(
                 {
@@ -207,26 +207,27 @@ class ContextCompiler:
 
         prefix_sections: list[str] = []
         if z1_parts:
-            prefix_sections.append("## ZONE 1 — Core Identity & Companion Bond\n\n" + "\n\n".join(z1_parts))
+            prefix_sections.append("\n\n".join(z1_parts))
         if z2_parts:
-            prefix_sections.append("## ZONE 2 — Active Project & Pinned Dossiers\n\n" + "\n\n".join(z2_parts))
+            prefix_sections.append("\n\n".join(z2_parts))
         if z3_parts:
-            prefix_sections.append("## ZONE 3 — Non-Evictable Genesis & Pinned Anchors\n\n" + "\n\n".join(z3_parts))
-        prefix_dossier = "\n\n---\n\n".join(prefix_sections)
+            prefix_sections.append("\n\n".join(z3_parts))
+        prefix_dossier = "\n\n".join(prefix_sections)
 
-        # Build single flat prompt for official subscription CLI adapters (gemini-cli / codex)
+        # Build single flat prompt for official subscription CLI adapters (agy / codex)
         flat_parts = [z0_text]
         if prefix_dossier:
             flat_parts.append(prefix_dossier)
         if history_messages:
-            hist_lines = ["## ZONE 4 — Verbatim Conversation History"]
+            hist_lines = ["<conversation_history>"]
             for m in history_messages:
-                hist_lines.append(f"**{m['role'].upper()}:**\n{m['content']}")
+                hist_lines.append(f"{m['role'].upper()}:\n{m['content']}")
+            hist_lines.append("</conversation_history>")
             flat_parts.append("\n\n".join(hist_lines))
         if recall_injection:
-            flat_parts.append("## ZONE 5 — Dynamic Memory Recall\n\n" + recall_injection)
-        flat_parts.append("## CURRENT USER MESSAGE\n" + user_prompt)
-        flat_prompt = "\n\n========================================\n\n".join(flat_parts)
+            flat_parts.append(f"<dynamic_recall>\n{recall_injection}\n</dynamic_recall>")
+        flat_parts.append(f"<current_user_message>\n{user_prompt}\n</current_user_message>")
+        flat_prompt = "\n\n".join(flat_parts)
 
         total_tokens = z0_tokens + z1_tokens + z2_tokens + z3_tokens + z4_tokens + z5_tokens + prompt_tokens
         cacheable_tokens = z0_tokens + z1_tokens + z2_tokens + z3_tokens + max(0, z4_tokens - (estimate_tokens(history_messages[-1]["content"]) if history_messages else 0))

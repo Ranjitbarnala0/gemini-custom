@@ -12,7 +12,7 @@ DISCOVERY_MAGIC = b"GEMINI_CUSTOM_DISCOVER"
 class DiscoveryProtocol(asyncio.DatagramProtocol):
     """Lightweight LAN UDP broadcast responder enabling zero-touch phone auto-discovery."""
 
-    def __init__(self, http_port: int, version: str = "2.2.0") -> None:
+    def __init__(self, http_port: int, version: str = "2.3.0") -> None:
         self.http_port = http_port
         self.version = version
         self.transport: asyncio.DatagramTransport | None = None
@@ -37,7 +37,7 @@ class DiscoveryProtocol(asyncio.DatagramProtocol):
             pass
 
 
-async def start_discovery_server(http_port: int, version: str = "2.2.0") -> asyncio.DatagramTransport | None:
+async def start_discovery_server(http_port: int, version: str = "2.3.0") -> asyncio.DatagramTransport | None:
     loop = asyncio.get_running_loop()
     try:
         transport, _ = await loop.create_datagram_endpoint(

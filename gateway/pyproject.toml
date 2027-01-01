@@ -1,6 +1,6 @@
 [project]
 name = "gemini-custom-gateway"
-version = "2.2.0"
+version = "2.3.0"
 description = "Gemini Custom Unified AI Gateway — Subscription CLI Bridges + Official SDKs + Mnemosyne Living Memory Engine"
 requires-python = ">=3.11"
 dependencies = [
@@ -15,6 +15,7 @@ dependencies = [
     "google-genai>=1.0.0",
     "openai>=1.55.0",
     "anthropic>=0.40.0",
+    "edge-tts>=6.1.12",
 ]
 
 [project.optional-dependencies]
@@ -32,4 +33,5 @@ packages = ["app"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

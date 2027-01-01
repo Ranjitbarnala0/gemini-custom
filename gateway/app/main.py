@@ -26,7 +26,7 @@ from app.config import ACTIVE_AUTH_TOKEN, PRESET_BUDGETS, settings
 from app.core.db import db
 from app.core.discovery import is_trusted_pairing_ip, start_discovery_server
 from app.core.stream_broker import ADAPTERS, MODEL_CATALOG, stream_broker
-from app.memory.memory_import import import_memory_payload
+from app.memory.memory_import import import_memory_payload, organize_memory_text
 from app.memory.recall_scout import index_vault_document, reindex_entire_vault
 from app.memory.tools import tool_executor
 from app.memory.vault_fs import vault_fs
@@ -51,7 +51,7 @@ async def lifespan(_app: FastAPI):
         vault_watcher_loop(vault_fs, db, interval_seconds=15.0, stop_event=stop_event),
         name="vault_watcher_loop",
     )
-    discovery_transport = await start_discovery_server(http_port=settings.gateway_port, version="2.2.0")
+    discovery_transport = await start_discovery_server(http_port=settings.gateway_port, version="2.3.0")
     try:
         yield
     finally:
@@ -66,7 +66,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Gemini Custom Core Gateway",
-    version="2.2.0",
+    version="2.3.0",
     description="Unified subscription-first + SDK gateway powering Gemini Custom native Android client and Mnemosyne Living Memory Vault.",
     lifespan=lifespan,
 )
@@ -128,6 +128,12 @@ class ChatSearchRequest(BaseModel):
 class TtsRequest(BaseModel):
     text: str = Field(min_length=1)
     temperament_id: str = "kindred"
+    voice_id: str | None = None
+
+
+class MemoryOrganizeRequest(BaseModel):
+    text: str = Field(min_length=1)
+    source_label: str = "Direct Memory Paste"
 
 
 class LiveSessionRequest(BaseModel):
@@ -146,7 +152,7 @@ async def health():
     docs = vault_fs.list_markdown_files()
     return {
         "status": "ok",
-        "version": "2.2.0",
+        "version": "2.3.0",
         "hostname": socket.gethostname(),
         "vault_files": len([d for d in docs if not d.rel_path.startswith("sessions/")]),
         "vault_git_head": vault_fs.head_sha(),
@@ -167,7 +173,7 @@ async def pairing_auto(request: Request):
     return {
         "paired": True,
         "auth_token": ACTIVE_AUTH_TOKEN,
-        "version": "2.2.0",
+        "version": "2.3.0",
         "port": settings.gateway_port,
         "hostname": socket.gethostname(),
     }
@@ -444,6 +450,19 @@ async def import_memory(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=f"Invalid JSON export: {exc}")
 
 
+@app.post("/v1/memory/organize", dependencies=[Depends(require_auth)])
+async def organize_memory(req: MemoryOrganizeRequest):
+    try:
+        return organize_memory_text(
+            raw_text=req.text,
+            source_label=req.source_label,
+            vault=vault_fs,
+            database=db,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/v1/memory/vocab", dependencies=[Depends(require_auth)])
 async def get_memory_vocab():
     terms = vault_fs.read_custom_vocabulary()
@@ -534,13 +553,28 @@ async def get_media(media_id: str):
 
 # ---------- Dual Voice Endpoints ----------
 
+@app.get("/v1/voice/voices", dependencies=[Depends(require_auth)])
+async def list_voices():
+    return {"voices": voice_service.list_voices()}
+
+
 @app.post("/v1/voice/tts/stream", dependencies=[Depends(require_auth)])
 async def tts_stream(req: TtsRequest):
     try:
-        wav_bytes, engine = voice_service.synthesize_wav(req.text, req.temperament_id)
+        audio_bytes, media_type, engine = await voice_service.synthesize_audio(
+            req.text, req.temperament_id, req.voice_id
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
-    return Response(content=wav_bytes, media_type="audio/wav", headers={"X-TTS-Engine": engine})
+    return Response(
+        content=audio_bytes,
+        media_type=media_type,
+        headers={
+            "X-TTS-Engine": engine,
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(len(audio_bytes)),
+        },
+    )
 
 
 @app.post("/v1/voice/stt/transcribe", dependencies=[Depends(require_auth)])

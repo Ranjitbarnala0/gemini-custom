@@ -90,12 +90,12 @@ fun ContextXRaySheet(
                 val zonesObj = parsed["zones"]?.jsonObject
 
                 val bars = listOf(
-                    ZoneBar("Z0 Soul", zonesObj?.get("z0_soul")?.jsonPrimitive?.intOrNull ?: 0, palette.accentKindred),
+                    ZoneBar("Z0 Soul", zonesObj?.get("z0_soul")?.jsonPrimitive?.intOrNull ?: 0, palette.brandBlue),
                     ZoneBar("Z1 Identity", zonesObj?.get("z1_identity")?.jsonPrimitive?.intOrNull ?: 0, palette.accentSage),
                     ZoneBar("Z2 Projects", zonesObj?.get("z2_projects")?.jsonPrimitive?.intOrNull ?: 0, palette.accentGemini),
-                    ZoneBar("Z3 Genesis", zonesObj?.get("z3_genesis")?.jsonPrimitive?.intOrNull ?: 0, palette.genesisGold),
+                    ZoneBar("Z3 Anchor", zonesObj?.get("z3_genesis")?.jsonPrimitive?.intOrNull ?: 0, Color(0xFF5E97F6)),
                     ZoneBar("Z4 History", zonesObj?.get("z4_history")?.jsonPrimitive?.intOrNull ?: 0, Color(0xFF8B9DC3)),
-                    ZoneBar("Z5 Recall", zonesObj?.get("z5_recall")?.jsonPrimitive?.intOrNull ?: 0, Color(0xFFC89BFF)),
+                    ZoneBar("Z5 Recall", zonesObj?.get("z5_recall")?.jsonPrimitive?.intOrNull ?: 0, Color(0xFF9B72CB)),
                 )
                 val sumBars = bars.sumOf { it.tokens }.coerceAtLeast(1)
 
@@ -128,16 +128,15 @@ fun ContextXRaySheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(palette.surfaceElevated)
-                        .border(1.dp, palette.hairline, RoundedCornerShape(12.dp))
-                        .padding(10.dp),
+                        .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.Lock, null, tint = if (genesisLocked) palette.genesisGold else palette.textMuted, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Lock, null, tint = if (genesisLocked) palette.brandBlue else palette.textMuted, modifier = Modifier.size(16.dp))
                     Text(
-                        text = if (genesisLocked) "Turn #1 Genesis Locked in Zone 3 · Register: $register · Archived: $archived" else "New Thread · Register: $register",
+                        text = if (genesisLocked) "Opening prompt anchored in Zone 3 · Register: $register · Archived: $archived" else "New Thread · Register: $register",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textPrimary,
                     )

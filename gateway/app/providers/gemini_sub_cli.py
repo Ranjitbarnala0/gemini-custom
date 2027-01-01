@@ -10,6 +10,26 @@ from app.memory.context_compiler import CompiledContext
 from app.providers.base import ProviderAdapter, ProviderEvent
 
 
+_AGY_MODEL_ALIASES: dict[str, str | None] = {
+    "default": None,
+    "gemini-sub-default": None,
+    "agy-default": None,
+    "gemini-4-neon": "gemini-4-neon-high",
+    "gemini-4-carbon": "gemini-4-carbon-high",
+    "gemini-helium": "gemini-helium-high",
+    "gemini-4-hydrogen": "gemini-4-hydrogen-high",
+}
+
+
+def _normalize_agy_model(model: str) -> str | None:
+    clean = (model or "").strip().lower()
+    if not clean:
+        return None
+    if clean in _AGY_MODEL_ALIASES:
+        return _AGY_MODEL_ALIASES[clean]
+    return model.strip()
+
+
 class GeminiSubCliAdapter(ProviderAdapter):
     """Official Google Subscription CLI adapter:
     - Primary: Official Google Antigravity CLI (`agy -p ... --output-format stream-json`, OAuth subscription)
@@ -119,8 +139,9 @@ class GeminiSubCliAdapter(ProviderAdapter):
         model: str,
     ) -> AsyncIterator[ProviderEvent]:
         cmd = [exe, "--output-format", "stream-json"]
-        if model and model not in {"default", "gemini-sub-default", "agy-default"}:
-            cmd.extend(["--model", model])
+        resolved_model = _normalize_agy_model(model)
+        if resolved_model:
+            cmd.extend(["--model", resolved_model])
         # Pass prompt concisely via -p using stdin content or bounded prompt argument
         cmd.extend(["-p", compiled.flat_prompt[:28000]])
 

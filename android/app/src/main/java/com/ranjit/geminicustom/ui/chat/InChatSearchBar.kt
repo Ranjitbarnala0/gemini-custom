@@ -90,7 +90,7 @@ fun InChatSearchBar(
                     modifier = Modifier.weight(1f),
                     decorationBox = { inner ->
                         if (query.isEmpty()) {
-                            Text("Find in chat (Turn #1…)", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+                            Text("Find in chat…", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
                         }
                         inner()
                     },
@@ -163,9 +163,9 @@ fun InChatSearchBar(
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.FirstPage, null, tint = palette.genesisGold, modifier = Modifier.size(14.dp))
+                Icon(Icons.Rounded.FirstPage, null, tint = palette.textPrimary, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Turn #1", style = MaterialTheme.typography.labelMedium, color = palette.genesisGold)
+                Text("Top", style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
             }
         }
     }

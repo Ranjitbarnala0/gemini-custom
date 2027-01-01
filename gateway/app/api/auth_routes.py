@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -144,24 +146,128 @@ async def _run_cli_capture(
 _SESSION_TTL_SECONDS = 900.0
 
 
+_EMAIL_RE = re.compile(r"([\w.+-]+@[\w-]+\.[\w.-]+)")
+_CACHE_TTL_SECONDS = 300.0
+_AGY_USAGE_CACHE: dict[str, Any] = {"ts": 0.0, "summary": "", "refreshing": False}
+_CODEX_DOCTOR_CACHE: dict[str, Any] = {"ts": 0.0, "version": "", "model": "", "auth_mode": "", "refreshing": False}
+
+
+def _account_labels_path() -> Path:
+    return settings.data_dir / "account_labels.json"
+
+
+def _load_account_labels() -> dict[str, str]:
+    p = _account_labels_path()
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {str(k): str(v) for k, v in data.items()}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_account_label(provider: str, label: str) -> dict[str, str]:
+    labels = _load_account_labels()
+    cleaned = label.strip()[:120]
+    if cleaned:
+        labels[provider] = cleaned
+    else:
+        labels.pop(provider, None)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    _account_labels_path().write_text(json.dumps(labels, indent=2) + "\n", encoding="utf-8")
+    return labels
+
+
+def _parse_agy_usage_lines(output: str) -> str:
+    parts: list[str] = []
+    for line in output.splitlines():
+        cols = [c.strip() for c in line.split("\t") if c.strip()]
+        if len(cols) >= 3:
+            group, metric, val = cols[0], cols[1], cols[2]
+            short_metric = "Weekly" if "weekly" in metric.lower() else ("5h" if "five" in metric.lower() else metric)
+            short_group = "Gemini" if "gemini" in group.lower() else ("Claude/GPT" if "claude" in group.lower() else group)
+            parts.append(f"{short_group} {short_metric}: {val}")
+    return " · ".join(parts[:4])
+
+
+async def _refresh_agy_usage_bg(agy_exe: str) -> None:
+    if _AGY_USAGE_CACHE["refreshing"]:
+        return
+    _AGY_USAGE_CACHE["refreshing"] = True
+    try:
+        rc, out = await _run_cli_capture([agy_exe, "usage"], timeout=10.0, no_browser=True)
+        if rc == 0 and out.strip():
+            _AGY_USAGE_CACHE["summary"] = _parse_agy_usage_lines(out)
+        _AGY_USAGE_CACHE["ts"] = time.time()
+    finally:
+        _AGY_USAGE_CACHE["refreshing"] = False
+
+
+async def _refresh_codex_doctor_bg(codex_exe: str) -> None:
+    if _CODEX_DOCTOR_CACHE["refreshing"]:
+        return
+    _CODEX_DOCTOR_CACHE["refreshing"] = True
+    try:
+        rc, out = await _run_cli_capture([codex_exe, "doctor", "--json"], timeout=22.0, no_browser=True)
+        if rc == 0 and out.strip():
+            start_idx = out.find("{")
+            if start_idx >= 0:
+                payload = json.loads(out[start_idx:])
+                _CODEX_DOCTOR_CACHE["version"] = str(payload.get("codexVersion") or "")
+                checks = payload.get("checks") or {}
+                cfg_details = ((checks.get("config.load") or {}).get("details")) or {}
+                auth_details = ((checks.get("auth.credentials") or {}).get("details")) or {}
+                _CODEX_DOCTOR_CACHE["model"] = str(cfg_details.get("model") or "")
+                _CODEX_DOCTOR_CACHE["auth_mode"] = str(auth_details.get("stored auth mode") or "")
+        _CODEX_DOCTOR_CACHE["ts"] = time.time()
+    except Exception:
+        _CODEX_DOCTOR_CACHE["ts"] = time.time()
+    finally:
+        _CODEX_DOCTOR_CACHE["refreshing"] = False
+
+
 async def _check_google_sub() -> dict[str, Any]:
     agy = _find_cli(settings.agy_cli_bin)
     if agy:
         rc, output = await _run_cli_capture([agy, "login", "--status"], timeout=8.0, no_browser=True)
         authenticated = (rc == 0) and ("not logged in" not in output.lower()) and ("not signed in" not in output.lower())
-        first_line = next((ln.strip() for ln in output.splitlines() if ln.strip()), "")
+        email_m = _EMAIL_RE.search(output)
+        account_email = email_m.group(1) if email_m else _load_account_labels().get("google_sub", "")
+        if authenticated and (time.time() - _AGY_USAGE_CACHE["ts"] > _CACHE_TTL_SECONDS):
+            try:
+                asyncio.create_task(_refresh_agy_usage_bg(agy))
+            except RuntimeError:
+                pass
+        plan_type = "Shared Google AI Pro / Ultra & Antigravity Plan ($0 extra API billing)"
+        quota_summary = _AGY_USAGE_CACHE["summary"]
+        detail = (
+            f"Signed in as {account_email} · Shared Google AI Pro & Antigravity Subscription"
+            if authenticated and account_email
+            else ("Signed in via official Antigravity CLI." if authenticated else "Tap Sign in with Google below.")
+        )
         return {
             "installed": True,
             "authenticated": authenticated,
-            "label": "Google AI Subscription (agy)",
-            "detail": first_line[:200] if first_line else ("Signed in via official Antigravity CLI." if authenticated else "Tap Sign in with Google below."),
+            "label": "Google AI Pro · Antigravity Subscription",
+            "account_email": account_email,
+            "plan_type": plan_type,
+            "active_model": "Gemini Neon (High)",
+            "quota_summary": quota_summary,
+            "detail": detail,
         }
     exe = _find_cli(settings.gemini_cli_bin)
     if not exe:
         return {
             "installed": False,
             "authenticated": False,
-            "label": "Google AI Subscription",
+            "label": "Google AI Pro · Antigravity Subscription",
+            "account_email": "",
+            "plan_type": "Shared Google AI Pro / Ultra Plan",
+            "active_model": "",
+            "quota_summary": "",
             "detail": "Official Antigravity CLI (agy) not installed.",
         }
     rc, output = await _run_cli_capture([exe, "--skip-trust", "--list-models"], timeout=8.0, no_browser=True)
@@ -171,6 +277,10 @@ async def _check_google_sub() -> dict[str, Any]:
         "installed": True,
         "authenticated": authenticated,
         "label": "Google AI Subscription",
+        "account_email": _load_account_labels().get("google_sub", ""),
+        "plan_type": "Google AI Subscription",
+        "active_model": "Gemini Pro",
+        "quota_summary": "",
         "detail": "Authenticated." if authenticated else "Sign in with Google via Antigravity CLI (agy).",
     }
 
@@ -181,17 +291,43 @@ async def _check_openai_sub() -> dict[str, Any]:
         return {
             "installed": False,
             "authenticated": False,
-            "label": "OpenAI Plus/Pro Subscription",
+            "label": "ChatGPT Plus / Pro (OpenAI Codex)",
+            "account_email": "",
+            "plan_type": "ChatGPT Plus / Pro Subscription ($0 extra API billing)",
+            "active_model": "",
+            "quota_summary": "",
             "detail": "Official @openai/codex not installed.",
         }
     rc, output = await _run_cli_capture([exe, "login", "status"], timeout=6.0, no_browser=True)
-    first_line = next((ln.strip() for ln in output.splitlines() if ln.strip()), "")
     authenticated = (rc == 0) and ("not logged in" not in output.lower())
-    detail = first_line[:200] if first_line else ("Logged in using ChatGPT." if authenticated else "Not logged in. Tap Sign in with ChatGPT Plus/Pro.")
+    if authenticated and (time.time() - _CODEX_DOCTOR_CACHE["ts"] > _CACHE_TTL_SECONDS):
+        try:
+            asyncio.create_task(_refresh_codex_doctor_bg(exe))
+        except RuntimeError:
+            pass
+    saved_label = _load_account_labels().get("openai_sub", "")
+    active_model = _CODEX_DOCTOR_CACHE["model"] or ("gpt-6.3-astra" if authenticated else "")
+    codex_ver = _CODEX_DOCTOR_CACHE["version"]
+    account_email = saved_label if saved_label else ("ChatGPT OAuth Session (Active)" if authenticated else "")
+    quota_parts: list[str] = []
+    if codex_ver:
+        quota_parts.append(f"Codex CLI v{codex_ver}")
+    if authenticated:
+        quota_parts.append("ChatGPT OAuth Active")
+    quota_summary = " · ".join(quota_parts)
+    if authenticated:
+        ver_suffix = f" (Codex v{codex_ver})" if codex_ver else ""
+        detail = f"Connected via ChatGPT OAuth · Active model: {active_model or 'ChatGPT Pro'}{ver_suffix}"
+    else:
+        detail = "Not logged in. Tap Sign in with ChatGPT Plus/Pro."
     return {
         "installed": True,
         "authenticated": authenticated,
-        "label": "OpenAI Plus/Pro Subscription",
+        "label": "ChatGPT Plus / Pro (OpenAI Codex)",
+        "account_email": account_email,
+        "plan_type": "ChatGPT Plus / Pro Subscription ($0 extra API billing)",
+        "active_model": active_model,
+        "quota_summary": quota_summary,
         "detail": detail,
     }
 
@@ -355,6 +491,11 @@ class GoogleCodeRequest(BaseModel):
 class ApiKeyRequest(BaseModel):
     provider: Literal["google", "openai", "anthropic", "github"]
     api_key: str
+
+
+class AccountLabelRequest(BaseModel):
+    provider: Literal["google_sub", "openai_sub"]
+    account_label: str
 
 
 # ---------- Routes ----------
@@ -585,4 +726,14 @@ async def save_api_key(req: ApiKeyRequest) -> dict[str, Any]:
         "saved": True,
         "provider": req.provider,
         "authenticated": bool(req.api_key.strip()),
+    }
+
+
+@router.post("/account-label", dependencies=[Depends(require_auth)])
+async def save_account_label(req: AccountLabelRequest) -> dict[str, Any]:
+    labels = _save_account_label(req.provider, req.account_label)
+    return {
+        "saved": True,
+        "provider": req.provider,
+        "account_label": labels.get(req.provider, ""),
     }

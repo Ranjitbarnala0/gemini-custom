@@ -489,19 +489,37 @@ private fun ManageAccountSection(vm: MainViewModel) {
             }
         }
 
-        // Google AI Subscription Card
+        // Google AI Pro & Antigravity Subscription Card
         SettingsGroupCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val gSub = status?.googleSub
+                val gEmail = gSub?.accountEmail?.ifBlank { "" } ?: ""
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Google AI Subscription", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, modifier = Modifier.weight(1f))
-                    StatusPill(status?.googleSub?.authenticated == true)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Google AI Pro · Antigravity", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                        if (gEmail.isNotBlank()) {
+                            Text(gEmail, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                        }
+                    }
+                    StatusPill(gSub?.authenticated == true)
                 }
                 Text(
-                    status?.googleSub?.detail?.ifBlank { "Uses official @google/gemini-cli OAuth flow directly on your workstation." }
-                        ?: "Connect your Google subscription via official @google/gemini-cli OAuth.",
+                    "Shared Google AI Pro / Antigravity Plan — Antigravity (agy) uses your existing Google AI Pro/Ultra subscription directly (\$0 extra API billing), unlocking Neon High, Carbon, Helium, Hydrogen, and Claude 5.5.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                 )
+                if (!gSub?.quotaSummary.isNullOrBlank()) {
+                    Text(
+                        gSub?.quotaSummary ?: "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accentGemini,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.surfaceBubble)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
                 Button(
                     onClick = {
                         vm.startGoogleOAuthLogin(openOnHost = false) { url ->
@@ -513,7 +531,7 @@ private fun ManageAccountSection(vm: MainViewModel) {
                     colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
-                    Text("Sign in with Google", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium))
+                    Text(if (gSub?.authenticated == true) "Switch Google Account" else "Sign in with Google", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium))
                 }
                 OutlinedButton(
                     onClick = { vm.startGoogleOAuthLogin(openOnHost = true) {} },
@@ -552,18 +570,84 @@ private fun ManageAccountSection(vm: MainViewModel) {
         }
 
         // OpenAI Plus / Pro Subscription Card
+        var editingOpenAiLabel by remember { mutableStateOf(false) }
+        var openAiLabelDraft by remember { mutableStateOf("") }
         SettingsGroupCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val oSub = status?.openaiSub
+                val oEmail = oSub?.accountEmail?.ifBlank { "" } ?: ""
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("OpenAI Plus / Pro", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, modifier = Modifier.weight(1f))
-                    StatusPill(status?.openaiSub?.authenticated == true)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("ChatGPT Plus / Pro", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                        if (oEmail.isNotBlank()) {
+                            Text(oEmail, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                        }
+                    }
+                    StatusPill(oSub?.authenticated == true, labelTrue = "Connected · OAuth")
                 }
-                Text(
-                    status?.openaiSub?.detail?.ifBlank { "Uses official codex login --device-auth flow with your ChatGPT Plus/Pro account." }
-                        ?: "Sign in via official OpenAI Codex Device Authorization.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary,
-                )
+                if (oSub?.authenticated == true) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.surfaceBubble)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "Plan: ${oSub.planType.ifBlank { "ChatGPT Plus / Pro Subscription (\$0 extra API billing)" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textPrimary,
+                        )
+                        if (oSub.activeModel.isNotBlank()) {
+                            Text(
+                                "Active model: ${oSub.activeModel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accentGemini,
+                            )
+                        }
+                        if (oSub.quotaSummary.isNotBlank()) {
+                            Text(oSub.quotaSummary, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                    }
+                    if (!editingOpenAiLabel) {
+                        Text(
+                            "Set ChatGPT email label for display",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.brandBlue,
+                            modifier = Modifier
+                                .clickable {
+                                    openAiLabelDraft = if (oEmail.startsWith("ChatGPT OAuth")) "" else oEmail
+                                    editingOpenAiLabel = true
+                                }
+                                .padding(vertical = 2.dp),
+                        )
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlatTonalTextField(
+                                value = openAiLabelDraft,
+                                onValueChange = { openAiLabelDraft = it },
+                                placeholder = "e.g. name@gmail.com",
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = {
+                                    vm.saveAccountLabel("openai_sub", openAiLabelDraft)
+                                    editingOpenAiLabel = false
+                                },
+                                shape = RoundedCornerShape(18.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
+                            ) { Text("Save") }
+                        }
+                    }
+                } else {
+                    Text(
+                        oSub?.detail?.ifBlank { "Uses official codex login --device-auth flow with your ChatGPT Plus/Pro account." }
+                            ?: "Sign in via official OpenAI Codex Device Authorization.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary,
+                    )
+                }
                 Button(
                     onClick = {
                         vm.startOpenAiDeviceLogin { url, code ->
@@ -576,7 +660,10 @@ private fun ManageAccountSection(vm: MainViewModel) {
                     colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
-                    Text("Sign in with ChatGPT Plus/Pro", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium))
+                    Text(
+                        if (oSub?.authenticated == true) "Reconnect ChatGPT Plus/Pro" else "Sign in with ChatGPT Plus/Pro",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    )
                 }
                 val dev = openAiDev
                 if (dev != null && dev.userCode.isNotBlank()) {
@@ -850,19 +937,83 @@ private fun PersonalContextSection(vm: MainViewModel) {
     val palette = LocalGcPalette.current
     val editingPath by vm.editingVaultPath.collectAsState()
     val editingBody by vm.editingVaultBody.collectAsState()
+    val importStatus by vm.importStatus.collectAsState()
     val targets = listOf(
         "00_CORE_IDENTITY.md" to "Identity",
         "01_COMPANION_BOND.md" to "Bond",
         "02_HABITS_AND_WORKFLOWS.md" to "Habits",
     )
     var tab by remember { mutableIntStateOf(0) }
-    var draft by remember(editingPath, editingBody) { mutableStateOf(editingBody) }
+    val cleanBody = remember(editingPath, editingBody) {
+        com.ranjit.geminicustom.ui.memory.cleanDossierTextForDisplay(editingBody)
+    }
+    var draft by remember(editingPath, cleanBody) { mutableStateOf(cleanBody) }
+    var showPasteBox by remember { mutableStateOf(false) }
+    var pastedNotes by remember { mutableStateOf("") }
+
+    val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importMemoryUri(uri)
+    }
 
     LaunchedEffect(tab) {
         vm.openVaultFile(targets[tab].first)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Direct Upload & Auto-Organize Card
+        SettingsGroupCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Upload & Auto-Organize Memory", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                Text(
+                    "Drop files or paste notes about yourself. Gemini Custom strips clutter, deduplicates, and organizes everything cleanly into Identity, Bond, Habits, and Domain notebooks.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+                Button(
+                    onClick = { docPicker.launch(arrayOf("application/zip", "application/json", "text/*", "*/*")) },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Icon(PdfIcons.UploadTrayImport, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Upload File (.txt / .md / .json / .zip)")
+                }
+                OutlinedButton(
+                    onClick = { showPasteBox = !showPasteBox },
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                ) {
+                    Text(if (showPasteBox) "Hide Paste Box" else "Paste Notes to Organize", color = palette.textPrimary)
+                }
+                if (showPasteBox) {
+                    FlatTonalTextField(
+                        value = pastedNotes,
+                        onValueChange = { pastedNotes = it },
+                        placeholder = "Paste preferences, projects, habits, or exported memories…",
+                        singleLine = false,
+                        minLines = 5,
+                        monospace = false,
+                    )
+                    Button(
+                        onClick = {
+                            vm.organizeRawMemoryText(pastedNotes)
+                            pastedNotes = ""
+                            showPasteBox = false
+                        },
+                        enabled = pastedNotes.isNotBlank(),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                    ) { Text("Organize into Memory") }
+                }
+                if (!importStatus.isNullOrBlank()) {
+                    Text(importStatus ?: "", style = MaterialTheme.typography.labelMedium, color = palette.accentSage)
+                }
+            }
+        }
+
+        // Clean Hashtag-Free Core Dossier Editor
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             targets.forEachIndexed { idx, (_, label) ->
                 val sel = tab == idx
@@ -879,22 +1030,22 @@ private fun PersonalContextSection(vm: MainViewModel) {
             }
         }
         SettingsGroupCard {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(targets[tab].first, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(targets[tab].second, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                 FlatTonalTextField(
                     value = draft,
                     onValueChange = { draft = it },
-                    placeholder = "Write your personal context dossier in Markdown…",
+                    placeholder = "Write naturally — no hashtags needed.",
                     singleLine = false,
                     minLines = 10,
-                    monospace = true,
+                    monospace = false,
                 )
                 Button(
                     onClick = { vm.saveVaultFile(targets[tab].first, draft) },
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) { Text("Save to Git Memory Vault") }
+                ) { Text("Save to Memory Vault") }
             }
         }
     }
@@ -994,44 +1145,78 @@ private fun SoulAxisSlider(label: String, value: Float, onChange: (Float) -> Uni
 private fun VoiceSection(vm: MainViewModel) {
     val palette = LocalGcPalette.current
     val prefs by vm.prefs.collectAsState()
+    val voices by vm.voices.collectAsState()
     var speed by remember(prefs.voiceSpeed) { mutableFloatStateOf(prefs.voiceSpeed) }
 
-    SettingsGroupCard {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto-speak replies", style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary)
-                    Text("Read completed replies automatically", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                }
-                Switch(
-                    checked = prefs.autoSpeakReplies,
-                    onCheckedChange = { vm.updateVoiceSettings(it, speed) },
-                    colors = SwitchDefaults.colors(checkedTrackColor = palette.brandBlue),
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        SettingsGroupCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Studio Neural Voice", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                Text(
+                    "Natural 24kHz multilingual neural speech (never robotic system TTS). Pick the voice you prefer.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
                 )
-            }
-            CardDivider()
-            Column {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Playback speed", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                    Text(String.format("%.2fx", speed), style = MaterialTheme.typography.labelSmall, color = palette.brandBlue)
+                voices.forEach { v ->
+                    val sel = prefs.voiceId == v.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (sel) palette.brandBlue.copy(alpha = 0.18f) else palette.surfaceBubble)
+                            .clickable {
+                                vm.updateVoiceSettings(prefs.autoSpeakReplies, speed, v.id)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(v.label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                            Text("${v.gender} · ${v.accent}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        if (sel) Icon(Icons.Rounded.CheckCircle, null, tint = palette.brandBlue, modifier = Modifier.size(18.dp))
+                    }
                 }
-                Slider(
-                    value = speed,
-                    valueRange = 0.75f..2.5f,
-                    onValueChange = { speed = it },
-                    onValueChangeFinished = { vm.updateVoiceSettings(prefs.autoSpeakReplies, speed) },
-                    colors = SliderDefaults.colors(thumbColor = palette.brandBlue, activeTrackColor = palette.brandBlue),
-                )
             }
-            Button(
-                onClick = { vm.testVoice() },
-                shape = RoundedCornerShape(24.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = palette.voiceCircleBg, contentColor = palette.voiceCircleIcon),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) {
-                Icon(PdfIcons.SpeakingHeadWave, null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Play Voice Sample")
+        }
+
+        SettingsGroupCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-speak replies", style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary)
+                        Text("Read completed replies automatically", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    }
+                    Switch(
+                        checked = prefs.autoSpeakReplies,
+                        onCheckedChange = { vm.updateVoiceSettings(it, speed, prefs.voiceId) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = palette.brandBlue),
+                    )
+                }
+                CardDivider()
+                Column {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Playback speed", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                        Text(String.format("%.2fx", speed), style = MaterialTheme.typography.labelSmall, color = palette.brandBlue)
+                    }
+                    Slider(
+                        value = speed,
+                        valueRange = 0.75f..2.0f,
+                        onValueChange = { speed = it },
+                        onValueChangeFinished = { vm.updateVoiceSettings(prefs.autoSpeakReplies, speed, prefs.voiceId) },
+                        colors = SliderDefaults.colors(thumbColor = palette.brandBlue, activeTrackColor = palette.brandBlue),
+                    )
+                }
+                Button(
+                    onClick = { vm.testVoice(prefs.voiceId) },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.voiceCircleBg, contentColor = palette.voiceCircleIcon),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Icon(PdfIcons.SpeakingHeadWave, null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Play Studio Voice Sample")
+                }
             }
         }
     }
@@ -1176,8 +1361,20 @@ private fun DeviceControlsAndOtaSection(vm: MainViewModel) {
                         modifier = Modifier.height(46.dp),
                     ) { Text("Save") }
                 }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-download updates on Wi-Fi", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                        Text("Checks GitHub on launch and pre-downloads APK silently", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    }
+                    Switch(
+                        checked = prefs.autoDownloadUpdates,
+                        onCheckedChange = { vm.updateAutoDownloadUpdates(it) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = palette.brandBlue),
+                    )
+                }
+                CardDivider()
                 Text(healthText, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                Text("Offline outbox queue: $outboxCount pending", style = MaterialTheme.typography.labelSmall, color = if (outboxCount > 0) palette.genesisGold else palette.textMuted)
+                Text("Offline outbox queue: $outboxCount pending", style = MaterialTheme.typography.labelSmall, color = if (outboxCount > 0) palette.accentGemini else palette.textMuted)
             }
         }
     }

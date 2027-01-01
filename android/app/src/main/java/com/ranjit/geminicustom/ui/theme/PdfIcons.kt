@@ -535,10 +535,10 @@ fun GeminiNotebookArchIcon(
 
         val archBrush = Brush.linearGradient(
             colors = listOf(
-                Color(0xFF4285F4),
+                Color(0xFF3185FF),
+                Color(0xFF5E97F6),
+                Color(0xFF8AB4F8),
                 Color(0xFF9B72CB),
-                Color(0xFFD96570),
-                Color(0xFFF2C97D),
             ),
             start = Offset(0f, h),
             end = Offset(w, 0f),

@@ -49,6 +49,37 @@ data class SubAuthInfoDto(
     val authenticated: Boolean = false,
     val label: String = "",
     val detail: String = "",
+    @SerialName("account_email") val accountEmail: String = "",
+    @SerialName("plan_type") val planType: String = "",
+    @SerialName("active_model") val activeModel: String = "",
+    @SerialName("quota_summary") val quotaSummary: String = "",
+)
+
+@Serializable
+data class AccountLabelRequest(
+    val provider: String,
+    @SerialName("account_label") val accountLabel: String,
+)
+
+@Serializable
+data class AccountLabelResponse(
+    val saved: Boolean = false,
+    val provider: String = "",
+    @SerialName("account_label") val accountLabel: String = "",
+)
+
+@Serializable
+data class VoiceOptionDto(
+    val id: String = "andrew",
+    @SerialName("edge_voice") val edgeVoice: String = "",
+    val label: String = "Andrew · Warm Grounded",
+    val gender: String = "",
+    val accent: String = "",
+)
+
+@Serializable
+data class VoicesListResponse(
+    val voices: List<VoiceOptionDto> = emptyList(),
 )
 
 @Serializable
@@ -257,7 +288,22 @@ data class BeliefsResponse(
 @Serializable
 data class MemoryImportResponse(
     @SerialName("imported_files") val importedFiles: List<String> = emptyList(),
+    @SerialName("organized_dossiers") val organizedDossiers: List<String> = emptyList(),
+    @SerialName("facts_woven") val factsWoven: Int = 0,
     val count: Int = 0,
+)
+
+@Serializable
+data class MemoryOrganizeRequestDto(
+    val text: String,
+    @SerialName("source_label") val sourceLabel: String = "Direct Memory Paste",
+)
+
+@Serializable
+data class MemoryOrganizeResponse(
+    @SerialName("organized_dossiers") val organizedDossiers: List<String> = emptyList(),
+    @SerialName("facts_woven") val factsWoven: Int = 0,
+    @SerialName("source_label") val sourceLabel: String = "",
 )
 
 @Serializable
