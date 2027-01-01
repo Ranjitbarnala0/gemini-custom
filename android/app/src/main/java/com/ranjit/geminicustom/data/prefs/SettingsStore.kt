@@ -1,0 +1,122 @@
+package com.ranjit.geminicustom.data.prefs
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.gcDataStore by preferencesDataStore(name = "gemini_custom_prefs")
+
+data class AppPrefs(
+    val gatewayUrl: String = "http://100.64.0.1:8400",
+    val bearerToken: String = "",
+    val defaultProvider: String = "google-sub",
+    val defaultModel: String = "gemini-sub-default",
+    val defaultTemperament: String = "kindred",
+    val defaultDensityPreset: String = "dense_600k",
+    val themeMode: String = "pure_black",
+    val soulCandor: String = "0.85",
+    val soulStillness: String = "0.45",
+    val soulDryWit: String = "0.62",
+    val soulExpansiveness: String = "0.50",
+    val soulPushback: String = "0.80",
+    val soulAttunement: String = "0.78",
+    val notificationsEnabled: Boolean = true,
+    val autoSpeakReplies: Boolean = false,
+    val voiceSpeed: Float = 1.0f,
+)
+
+class SettingsStore(private val context: Context) {
+    private object Keys {
+        val GATEWAY_URL = stringPreferencesKey("gateway_url")
+        val BEARER_TOKEN = stringPreferencesKey("bearer_token")
+        val PROVIDER = stringPreferencesKey("default_provider")
+        val MODEL = stringPreferencesKey("default_model")
+        val TEMPERAMENT = stringPreferencesKey("default_temperament")
+        val PRESET = stringPreferencesKey("default_preset")
+        val THEME = stringPreferencesKey("theme_mode")
+        val CANDOR = stringPreferencesKey("soul_candor")
+        val STILLNESS = stringPreferencesKey("soul_stillness")
+        val DRY_WIT = stringPreferencesKey("soul_dry_wit")
+        val EXPANSIVENESS = stringPreferencesKey("soul_expansiveness")
+        val PUSHBACK = stringPreferencesKey("soul_pushback")
+        val ATTUNEMENT = stringPreferencesKey("soul_attunement")
+        val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
+        val AUTO_SPEAK = booleanPreferencesKey("auto_speak_replies")
+        val VOICE_SPEED = floatPreferencesKey("voice_speed")
+    }
+
+    val prefs: Flow<AppPrefs> = context.gcDataStore.data.map { p ->
+        AppPrefs(
+            gatewayUrl = p[Keys.GATEWAY_URL] ?: "http://100.64.0.1:8400",
+            bearerToken = p[Keys.BEARER_TOKEN] ?: "",
+            defaultProvider = p[Keys.PROVIDER] ?: "google-sub",
+            defaultModel = p[Keys.MODEL] ?: "gemini-sub-default",
+            defaultTemperament = p[Keys.TEMPERAMENT] ?: "kindred",
+            defaultDensityPreset = p[Keys.PRESET] ?: "dense_600k",
+            themeMode = p[Keys.THEME] ?: "pure_black",
+            soulCandor = p[Keys.CANDOR] ?: "0.85",
+            soulStillness = p[Keys.STILLNESS] ?: "0.45",
+            soulDryWit = p[Keys.DRY_WIT] ?: "0.62",
+            soulExpansiveness = p[Keys.EXPANSIVENESS] ?: "0.50",
+            soulPushback = p[Keys.PUSHBACK] ?: "0.80",
+            soulAttunement = p[Keys.ATTUNEMENT] ?: "0.78",
+            notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
+            autoSpeakReplies = p[Keys.AUTO_SPEAK] ?: false,
+            voiceSpeed = p[Keys.VOICE_SPEED] ?: 1.0f,
+        )
+    }
+
+    suspend fun updateConnection(url: String, token: String) {
+        context.gcDataStore.edit {
+            it[Keys.GATEWAY_URL] = url.trim().trimEnd('/')
+            it[Keys.BEARER_TOKEN] = token.trim()
+        }
+    }
+
+    suspend fun updateDefaults(provider: String, model: String, temperament: String, preset: String) {
+        context.gcDataStore.edit {
+            it[Keys.PROVIDER] = provider
+            it[Keys.MODEL] = model
+            it[Keys.TEMPERAMENT] = temperament
+            it[Keys.PRESET] = preset
+        }
+    }
+
+    suspend fun updateTheme(mode: String) {
+        context.gcDataStore.edit { it[Keys.THEME] = mode }
+    }
+
+    suspend fun updateNotifications(enabled: Boolean) {
+        context.gcDataStore.edit { it[Keys.NOTIFICATIONS] = enabled }
+    }
+
+    suspend fun updateVoiceSettings(autoSpeak: Boolean, speed: Float) {
+        context.gcDataStore.edit {
+            it[Keys.AUTO_SPEAK] = autoSpeak
+            it[Keys.VOICE_SPEED] = speed.coerceIn(0.75f, 2.5f)
+        }
+    }
+
+    suspend fun updateSoulVector(
+        candor: Float,
+        stillness: Float,
+        dryWit: Float,
+        expansiveness: Float,
+        pushback: Float,
+        attunement: Float,
+    ) {
+        context.gcDataStore.edit {
+            it[Keys.CANDOR] = candor.toString()
+            it[Keys.STILLNESS] = stillness.toString()
+            it[Keys.DRY_WIT] = dryWit.toString()
+            it[Keys.EXPANSIVENESS] = expansiveness.toString()
+            it[Keys.PUSHBACK] = pushback.toString()
+            it[Keys.ATTUNEMENT] = attunement.toString()
+        }
+    }
+}

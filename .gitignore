@@ -1,0 +1,30 @@
+# Secrets & local runtime state
+gateway/.env
+gateway/data/
+gateway/.venv/
+gateway/**/__pycache__/
+*.db
+*.db-wal
+*.db-shm
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Personal Mnemosyne Memory Vault (kept local & private in its own .git repo)
+vault/
+
+# Android build, local SDK config, signing secrets & release binaries (published via GitHub Releases)
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/keystore/
+*.jks
+*.keystore
+*.apk
+*.aab
+
+# OS noise
+.DS_Store
+Thumbs.db
