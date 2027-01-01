@@ -105,13 +105,31 @@ def isolated_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     test_db.close()
 
 
-def test_health_version_210(isolated_gateway):
+def test_health_version_220(isolated_gateway):
     client, *_ = isolated_gateway
     resp = client.get("/v1/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["version"] == "2.1.0"
+    assert body["version"] == "2.2.0"
+
+
+def test_device_code_regex_ignores_words_and_auto_pairing(isolated_gateway):
+    client, *_ = isolated_gateway
+    url, code = auth_routes._extract_url_and_code(
+        "Follow these steps for device code authorization:\nhttps://auth.openai.com/codex/device"
+    )
+    assert url == "https://auth.openai.com/codex/device"
+    assert code is None
+
+    _, real_code = auth_routes._extract_url_and_code("YNR4-66C8B")
+    assert real_code == "YNR4-66C8B"
+
+    # Trusted loopback/private auto-pairing succeeds
+    p = client.post("/v1/pairing/auto")
+    assert p.status_code == 200
+    assert p.json()["paired"] is True
+    assert p.json()["auth_token"]
 
 
 def test_auth_status_requires_auth_and_schema(isolated_gateway, auth_headers):

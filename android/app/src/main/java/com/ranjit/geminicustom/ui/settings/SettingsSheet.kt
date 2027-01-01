@@ -39,13 +39,14 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -413,6 +414,46 @@ private fun StatusPill(connected: Boolean, labelTrue: String = "Connected", labe
     }
 }
 
+@Composable
+private fun FlatTonalTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    singleLine: Boolean = true,
+    isPassword: Boolean = false,
+    minLines: Int = 1,
+    monospace: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalGcPalette.current
+    val style = (if (monospace) MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp))
+        .copy(color = palette.textPrimary)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.surfaceBubble)
+            .padding(horizontal = 14.dp, vertical = if (singleLine) 13.dp else 12.dp),
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = singleLine,
+            minLines = minLines,
+            textStyle = style,
+            cursorBrush = SolidColor(palette.brandBlue),
+            visualTransformation = if (isPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            modifier = Modifier.fillMaxWidth(),
+            decorationBox = { inner ->
+                if (value.isEmpty()) {
+                    Text(placeholder, style = style.copy(color = palette.textSecondary))
+                }
+                inner()
+            },
+        )
+    }
+}
+
 // ── 1. Manage Account (Real OAuth / Device-Auth / API Key Login Center) ──────
 
 @Composable
@@ -494,12 +535,10 @@ private fun ManageAccountSection(vm: MainViewModel) {
                             Text("Re-open Google Login Page")
                         }
                     }
-                    OutlinedTextField(
+                    FlatTonalTextField(
                         value = googleCode,
                         onValueChange = { googleCode = it },
-                        label = { Text("Paste OAuth verification code (if prompted)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "Paste OAuth verification code",
                     )
                     Button(
                         onClick = { vm.submitGoogleOAuthCode(googleCode); googleCode = "" },
@@ -609,15 +648,20 @@ private fun ManageAccountSection(vm: MainViewModel) {
         }
 
         // GitHub Sync Status
+        val ghVersion by vm.githubSyncedVersion.collectAsState()
         SettingsGroupCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("GitHub Releases Sync", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, modifier = Modifier.weight(1f))
-                    StatusPill(status?.github?.authenticated == true, labelTrue = "Synced", labelFalse = "Offline")
+                    StatusPill(
+                        connected = ghVersion != null || status?.github?.authenticated == true,
+                        labelTrue = if (ghVersion != null) "Synced · v$ghVersion" else "Synced",
+                        labelFalse = "Checking…",
+                    )
                 }
                 Text(
                     "${status?.github?.repo ?: "Ranjitbarnala0/gemini-custom"}" +
-                        if (!status?.github?.account.isNullOrBlank()) " · @${status?.github?.account}" else "",
+                        if (!status?.github?.account.isNullOrBlank()) " · @${status?.github?.account}" else " · Public Releases (5G & Wi-Fi)",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                 )
@@ -663,13 +707,11 @@ private fun ApiKeyRow(
             Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, modifier = Modifier.weight(1f))
             StatusPill(authenticated, labelTrue = "Active", labelFalse = "Unset")
         }
-        OutlinedTextField(
+        FlatTonalTextField(
             value = value,
             onValueChange = onValueChange,
-            label = { Text("Paste API key") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
+            placeholder = "Paste API key",
+            isPassword = true,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -839,13 +881,13 @@ private fun PersonalContextSection(vm: MainViewModel) {
         SettingsGroupCard {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(targets[tab].first, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                OutlinedTextField(
+                FlatTonalTextField(
                     value = draft,
                     onValueChange = { draft = it },
+                    placeholder = "Write your personal context dossier in Markdown…",
+                    singleLine = false,
                     minLines = 10,
-                    maxLines = 22,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, color = palette.textPrimary),
-                    modifier = Modifier.fillMaxWidth(),
+                    monospace = true,
                 )
                 Button(
                     onClick = { vm.saveVaultFile(targets[tab].first, draft) },
@@ -1110,32 +1152,29 @@ private fun DeviceControlsAndOtaSection(vm: MainViewModel) {
         SettingsGroupCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Gateway & Tailscale Pairing", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                OutlinedTextField(
+                FlatTonalTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Gateway URL (Tailscale IP:8400)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "Gateway URL (auto-discovered on Wi-Fi)",
                 )
-                OutlinedTextField(
+                FlatTonalTextField(
                     value = token,
                     onValueChange = { token = it },
-                    label = { Text("Bearer Token (gateway/data/auth_token.txt)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "Bearer Token (auto-paired on LAN)",
+                    isPassword = true,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { vm.saveConnectionAndPing(url, token) },
+                        onClick = { vm.autoDiscoverAndSync(silent = false) },
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = palette.brandBlue, contentColor = Color.White),
                         modifier = Modifier.weight(1f).height(46.dp),
-                    ) { Text("Save & Test") }
+                    ) { Text("Auto-Sync Now") }
                     OutlinedButton(
-                        onClick = { vm.pingGateway() },
+                        onClick = { vm.saveConnectionAndPing(url, token) },
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.height(46.dp),
-                    ) { Text("Ping") }
+                    ) { Text("Save") }
                 }
                 Text(healthText, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                 Text("Offline outbox queue: $outboxCount pending", style = MaterialTheme.typography.labelSmall, color = if (outboxCount > 0) palette.genesisGold else palette.textMuted)
@@ -1200,11 +1239,10 @@ private fun ContactsVocabSection(vm: MainViewModel) {
                     color = palette.textSecondary,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    FlatTonalTextField(
                         value = newTerm,
                         onValueChange = { newTerm = it },
-                        label = { Text("Add name or term") },
-                        singleLine = true,
+                        placeholder = "Add name or term",
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(

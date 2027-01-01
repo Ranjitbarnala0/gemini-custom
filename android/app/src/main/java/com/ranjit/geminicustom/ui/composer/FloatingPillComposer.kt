@@ -103,7 +103,8 @@ fun FloatingPillComposer(
             }
         }
 
-        // Exact 56.dp #1C1C1C borderless floating pill
+        // Exact 56.dp #1C1C1C borderless floating pill (pixel-aligned single-line vs multiline)
+        val isMultiline = draftText.contains('\n') || draftText.length > 38
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -111,7 +112,7 @@ fun FloatingPillComposer(
                 .clip(RoundedCornerShape(28.dp))
                 .background(palette.surfaceCard)
                 .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.Bottom,
+            verticalAlignment = if (isMultiline) Alignment.Bottom else Alignment.CenterVertically,
         ) {
             IconButton(
                 onClick = onOpenMediaPicker,
@@ -136,8 +137,8 @@ fun FloatingPillComposer(
                 cursorBrush = SolidColor(palette.brandBlue),
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 40.dp, max = 140.dp)
-                    .padding(horizontal = 6.dp, vertical = 9.dp),
+                    .heightIn(min = 24.dp, max = 140.dp)
+                    .padding(horizontal = 6.dp, vertical = if (isMultiline) 9.dp else 0.dp),
                 decorationBox = { inner ->
                     if (draftText.isEmpty()) {
                         Text(

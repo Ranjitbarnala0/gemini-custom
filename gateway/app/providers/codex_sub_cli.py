@@ -52,7 +52,7 @@ class CodexSubCliAdapter(ProviderAdapter):
             )
             return
 
-        cmd = [exe, "exec", "--json"]
+        cmd = [exe, "exec", "--skip-git-repo-check", "--json"]
         if model and model not in {"default", "codex-sub-default"}:
             cmd.extend(["-m", model])
         cmd.append("-")

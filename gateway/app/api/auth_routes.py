@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.auth import require_auth
-from app.config import build_cli_argv, settings
+from app.config import build_cli_argv, resolve_cli_exe, settings
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
@@ -24,44 +24,40 @@ def _find_cli(name: str) -> str | None:
     found = shutil.which(name)
     if found:
         return found
-    if os.name == "nt":
-        appdata = os.environ.get("APPDATA", "")
-        if appdata:
-            from pathlib import Path
-            for ext in (".cmd", ".exe", ".bat"):
-                cand = Path(appdata) / "npm" / f"{name}{ext}"
-                if cand.exists():
-                    return str(cand)
-    return None
+    return resolve_cli_exe(name)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 _URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
 _OPENAI_URL_RE = re.compile(r"https://auth\.openai\.com[^\s\"'<>)\]]*")
 _GOOGLE_URL_RE = re.compile(r"https://accounts\.google\.com[^\s\"'<>)\]]*")
-_DEVICE_CODE_RE = re.compile(r"\b([A-Z0-9]{4,5}-[A-Z0-9]{4,5})\b")
+_DEVICE_CODE_RE = re.compile(r"\b([A-Z0-9]{4,6}-[A-Z0-9]{4,6})\b")
 _DEVICE_CODE_LABELED_RE = re.compile(
-    r"(?:code|enter)[:\s]+([A-Z0-9]{4,}(?:-[A-Z0-9]{3,})?)",
+    r"(?:one-time code|device code)[:\s]+([A-Z0-9]{4,6}-[A-Z0-9]{4,6})",
     re.IGNORECASE,
 )
-
-_SESSION_TTL_SECONDS = 900.0
 
 
 def _strip_ansi(text: str) -> str:
     return _ANSI_RE.sub("", text)
 
 
-def _extract_url_and_code(text: str, preferred_url_re: re.Pattern[str] | None = None) -> tuple[str | None, str | None]:
+def _extract_url_and_code(
+    text: str,
+    preferred_url_re: re.Pattern[str] | None = None,
+    strict_url: bool = False,
+) -> tuple[str | None, str | None]:
     clean = _strip_ansi(text)
     url: str | None = None
     if preferred_url_re:
         m = preferred_url_re.search(clean)
         if m:
             url = m.group(0).rstrip(".,;:")
-    if not url:
+    if not url and not strict_url:
         m = _URL_RE.search(clean)
         if m:
-            url = m.group(0).rstrip(".,;:")
+            cand = m.group(0).rstrip(".,;:")
+            if "/docs/" not in cand:
+                url = cand
 
     code: str | None = None
     cm = _DEVICE_CODE_RE.search(clean)
@@ -69,7 +65,7 @@ def _extract_url_and_code(text: str, preferred_url_re: re.Pattern[str] | None = 
         code = cm.group(1)
     else:
         lm = _DEVICE_CODE_LABELED_RE.search(clean)
-        if lm and len(lm.group(1)) >= 6:
+        if lm:
             code = lm.group(1).upper()
     return url, code
 
@@ -145,32 +141,37 @@ async def _run_cli_capture(
         return -1, str(exc)
 
 
+_SESSION_TTL_SECONDS = 900.0
+
+
 async def _check_google_sub() -> dict[str, Any]:
+    agy = _find_cli(settings.agy_cli_bin)
+    if agy:
+        rc, output = await _run_cli_capture([agy, "login", "--status"], timeout=8.0, no_browser=True)
+        authenticated = (rc == 0) and ("not logged in" not in output.lower()) and ("not signed in" not in output.lower())
+        first_line = next((ln.strip() for ln in output.splitlines() if ln.strip()), "")
+        return {
+            "installed": True,
+            "authenticated": authenticated,
+            "label": "Google AI Subscription (agy)",
+            "detail": first_line[:200] if first_line else ("Signed in via official Antigravity CLI." if authenticated else "Tap Sign in with Google below."),
+        }
     exe = _find_cli(settings.gemini_cli_bin)
     if not exe:
         return {
             "installed": False,
             "authenticated": False,
             "label": "Google AI Subscription",
-            "detail": "Official @google/gemini-cli not installed.",
+            "detail": "Official Antigravity CLI (agy) not installed.",
         }
-    rc, output = await _run_cli_capture([exe, "--list-models"], timeout=8.0, no_browser=True)
+    rc, output = await _run_cli_capture([exe, "--skip-trust", "--list-models"], timeout=8.0, no_browser=True)
     low = output.lower()
-    authenticated = rc == 0 and (
-        "available gemini models" in low
-        or "loaded cached credentials" in low
-        or "gemini-" in low
-    )
-    if authenticated:
-        detail = "Authenticated via official @google/gemini-cli cached credentials."
-    else:
-        first_line = next((ln.strip() for ln in output.splitlines() if ln.strip()), "")
-        detail = first_line[:200] if first_line else "Installed — sign in with Google OAuth."
+    authenticated = rc == 0 and "not supported for gemini code assist" not in low and "available gemini models" in low
     return {
         "installed": True,
         "authenticated": authenticated,
         "label": "Google AI Subscription",
-        "detail": detail,
+        "detail": "Authenticated." if authenticated else "Sign in with Google via Antigravity CLI (agy).",
     }
 
 
@@ -185,8 +186,8 @@ async def _check_openai_sub() -> dict[str, Any]:
         }
     rc, output = await _run_cli_capture([exe, "login", "status"], timeout=6.0, no_browser=True)
     first_line = next((ln.strip() for ln in output.splitlines() if ln.strip()), "")
-    authenticated = rc == 0
-    detail = first_line[:200] if first_line else ("Authenticated via codex CLI." if authenticated else "Not logged in. Run `codex login`.")
+    authenticated = (rc == 0) and ("not logged in" not in output.lower())
+    detail = first_line[:200] if first_line else ("Logged in using ChatGPT." if authenticated else "Not logged in. Tap Sign in with ChatGPT Plus/Pro.")
     return {
         "installed": True,
         "authenticated": authenticated,
@@ -268,6 +269,8 @@ async def _pump_stream(
     session: AuthSession,
     ready_event: asyncio.Event,
     preferred_url_re: re.Pattern[str] | None,
+    require_code: bool = False,
+    strict_url: bool = False,
 ) -> None:
     if stream is None:
         return
@@ -282,13 +285,16 @@ async def _pump_stream(
             session.output_lines.append(line)
             if len(session.output_lines) > 200:
                 session.output_lines = session.output_lines[-200:]
-            url, code = _extract_url_and_code(line, preferred_url_re)
+            url, code = _extract_url_and_code(line, preferred_url_re, strict_url=strict_url)
             if url and not session.login_url:
                 session.login_url = url
             if code and not session.user_code:
                 session.user_code = code
             session.raw_hint = "\n".join(session.output_lines[-8:])
-            if session.login_url or session.user_code:
+            if require_code:
+                if session.login_url and session.user_code:
+                    ready_event.set()
+            elif session.login_url or session.user_code:
                 ready_event.set()
     except asyncio.CancelledError:
         raise
@@ -414,26 +420,23 @@ async def openai_device_start() -> dict[str, Any]:
 
     session.process = proc
     ready = asyncio.Event()
-    t_out = asyncio.create_task(_pump_stream(proc.stdout, session, ready, _OPENAI_URL_RE))
-    t_err = asyncio.create_task(_pump_stream(proc.stderr, session, ready, _OPENAI_URL_RE))
+    t_out = asyncio.create_task(_pump_stream(proc.stdout, session, ready, _OPENAI_URL_RE, require_code=True))
+    t_err = asyncio.create_task(_pump_stream(proc.stderr, session, ready, _OPENAI_URL_RE, require_code=True))
     session.reader_tasks = [t_out, t_err]
     asyncio.create_task(_monitor_async_process(proc, session))
 
-    # Wait briefly so URL and user code are captured in the initial response
+    # Wait until BOTH verification URL and real hyphenated XXXX-XXXXX code are captured
     try:
-        await asyncio.wait_for(ready.wait(), timeout=5.0)
-        # Allow a tiny grace window if URL arrived right before the code line
-        if not session.user_code:
-            await asyncio.sleep(0.5)
+        await asyncio.wait_for(ready.wait(), timeout=6.0)
     except asyncio.TimeoutError:
         pass
 
     return {
         "session_id": session.session_id,
-        "login_url": session.login_url or "",
+        "login_url": session.login_url or "https://auth.openai.com/codex/device",
         "user_code": session.user_code or "",
         "status": session.status,
-        "raw_hint": session.raw_hint or "Follow the OpenAI verification URL and enter the displayed device code.",
+        "raw_hint": session.raw_hint or "Open the link, sign in with ChatGPT, and enter the one-time code.",
     }
 
 
@@ -441,11 +444,12 @@ async def openai_device_start() -> dict[str, Any]:
 async def google_start(req: GoogleStartRequest | None = None) -> dict[str, Any]:
     _prune_old_sessions()
     body = req or GoogleStartRequest()
-    exe = _find_cli(settings.gemini_cli_bin)
+    agy = _find_cli(settings.agy_cli_bin)
+    exe = agy or _find_cli(settings.gemini_cli_bin)
     if not exe:
         raise HTTPException(
             status_code=503,
-            detail="Official @google/gemini-cli is not installed. Run scripts/install_subscription_clis.ps1 first.",
+            detail="Official Google Antigravity CLI (agy) is not installed on this workstation.",
         )
 
     session_id = f"auth_ggl_{uuid.uuid4().hex[:12]}"
@@ -457,9 +461,10 @@ async def google_start(req: GoogleStartRequest | None = None) -> dict[str, Any]:
     _SESSIONS[session_id] = session
 
     if body.open_on_host:
+        host_args = ["login"] if agy else ["--skip-trust"]
         try:
             popen_proc = subprocess.Popen(
-                build_cli_argv(exe, []),
+                build_cli_argv(exe, host_args),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -470,21 +475,21 @@ async def google_start(req: GoogleStartRequest | None = None) -> dict[str, Any]:
         except Exception as exc:
             session.status = "failed"
             session.message = str(exc)
-            raise HTTPException(status_code=500, detail=f"Failed to launch gemini CLI on host: {exc}")
+            raise HTTPException(status_code=500, detail=f"Failed to launch Google login on host: {exc}")
         return {
             "session_id": session.session_id,
             "login_url": "",
             "instructions": (
-                "Official Gemini CLI launched on the host workstation. "
-                "Complete 'Login with Google' in the browser window, then poll /v1/auth/session/{session_id}."
+                "Google Sign-In opened in your Windows browser. Finish signing in — status updates automatically."
             ),
             "status": session.status,
             "can_open_on_host": True,
         }
 
+    headless_args = ["login", "--no-browser"] if agy else ["--skip-trust"]
     try:
         proc = await asyncio.create_subprocess_exec(
-            *build_cli_argv(exe, []),
+            *build_cli_argv(exe, headless_args),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -493,25 +498,24 @@ async def google_start(req: GoogleStartRequest | None = None) -> dict[str, Any]:
     except Exception as exc:
         session.status = "failed"
         session.message = str(exc)
-        raise HTTPException(status_code=500, detail=f"Failed to start gemini OAuth flow: {exc}")
+        raise HTTPException(status_code=500, detail=f"Failed to start Google OAuth flow: {exc}")
 
     session.process = proc
     ready = asyncio.Event()
-    t_out = asyncio.create_task(_pump_stream(proc.stdout, session, ready, _GOOGLE_URL_RE))
-    t_err = asyncio.create_task(_pump_stream(proc.stderr, session, ready, _GOOGLE_URL_RE))
+    t_out = asyncio.create_task(_pump_stream(proc.stdout, session, ready, _GOOGLE_URL_RE, strict_url=True))
+    t_err = asyncio.create_task(_pump_stream(proc.stderr, session, ready, _GOOGLE_URL_RE, strict_url=True))
     session.reader_tasks = [t_out, t_err]
     asyncio.create_task(_monitor_async_process(proc, session))
 
     try:
-        await asyncio.wait_for(ready.wait(), timeout=5.0)
+        await asyncio.wait_for(ready.wait(), timeout=6.0)
     except asyncio.TimeoutError:
         pass
 
     instructions = (
-        "Open the login URL in your browser, approve access, and paste the authorization code "
-        "back via POST /v1/auth/google/code (or retry with open_on_host=true)."
+        "Complete Google Sign-In in the browser, copy the authorization code shown on screen, and paste it below."
         if session.login_url
-        else "No browser URL captured headlessly yet. You can retry with open_on_host=true or sign in once with `gemini` in a host terminal."
+        else "Tap 'Open Login on Windows PC' or check the workstation browser window to complete Google Sign-In."
     )
     return {
         "session_id": session.session_id,

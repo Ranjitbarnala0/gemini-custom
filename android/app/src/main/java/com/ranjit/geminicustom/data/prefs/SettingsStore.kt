@@ -12,10 +12,10 @@ import kotlinx.coroutines.flow.map
 private val Context.gcDataStore by preferencesDataStore(name = "gemini_custom_prefs")
 
 data class AppPrefs(
-    val gatewayUrl: String = "http://100.64.0.1:8400",
+    val gatewayUrl: String = "http://192.168.1.176:8400",
     val bearerToken: String = "",
     val defaultProvider: String = "google-sub",
-    val defaultModel: String = "gemini-sub-default",
+    val defaultModel: String = "agy-default",
     val defaultTemperament: String = "kindred",
     val defaultDensityPreset: String = "dense_600k",
     val themeMode: String = "pure_black",
@@ -28,6 +28,10 @@ data class AppPrefs(
     val notificationsEnabled: Boolean = true,
     val autoSpeakReplies: Boolean = false,
     val voiceSpeed: Float = 1.0f,
+    // Optional local API keys powering standalone direct-on-phone 5G chat when away from Gateway
+    val localGeminiKey: String = "",
+    val localOpenAiKey: String = "",
+    val localAnthropicKey: String = "",
 )
 
 class SettingsStore(private val context: Context) {
@@ -48,14 +52,24 @@ class SettingsStore(private val context: Context) {
         val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
         val AUTO_SPEAK = booleanPreferencesKey("auto_speak_replies")
         val VOICE_SPEED = floatPreferencesKey("voice_speed")
+        val LOCAL_GEMINI_KEY = stringPreferencesKey("local_gemini_key")
+        val LOCAL_OPENAI_KEY = stringPreferencesKey("local_openai_key")
+        val LOCAL_ANTHROPIC_KEY = stringPreferencesKey("local_anthropic_key")
     }
 
     val prefs: Flow<AppPrefs> = context.gcDataStore.data.map { p ->
+        val savedUrl = p[Keys.GATEWAY_URL]
+        // Automatically migrate old dummy 100.64.0.1 default to real LAN IP
+        val resolvedUrl = if (savedUrl.isNullOrBlank() || savedUrl == "http://100.64.0.1:8400") {
+            "http://192.168.1.176:8400"
+        } else {
+            savedUrl
+        }
         AppPrefs(
-            gatewayUrl = p[Keys.GATEWAY_URL] ?: "http://100.64.0.1:8400",
+            gatewayUrl = resolvedUrl,
             bearerToken = p[Keys.BEARER_TOKEN] ?: "",
             defaultProvider = p[Keys.PROVIDER] ?: "google-sub",
-            defaultModel = p[Keys.MODEL] ?: "gemini-sub-default",
+            defaultModel = p[Keys.MODEL] ?: "agy-default",
             defaultTemperament = p[Keys.TEMPERAMENT] ?: "kindred",
             defaultDensityPreset = p[Keys.PRESET] ?: "dense_600k",
             themeMode = p[Keys.THEME] ?: "pure_black",
@@ -68,6 +82,9 @@ class SettingsStore(private val context: Context) {
             notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
             autoSpeakReplies = p[Keys.AUTO_SPEAK] ?: false,
             voiceSpeed = p[Keys.VOICE_SPEED] ?: 1.0f,
+            localGeminiKey = p[Keys.LOCAL_GEMINI_KEY] ?: "",
+            localOpenAiKey = p[Keys.LOCAL_OPENAI_KEY] ?: "",
+            localAnthropicKey = p[Keys.LOCAL_ANTHROPIC_KEY] ?: "",
         )
     }
 
@@ -75,6 +92,17 @@ class SettingsStore(private val context: Context) {
         context.gcDataStore.edit {
             it[Keys.GATEWAY_URL] = url.trim().trimEnd('/')
             it[Keys.BEARER_TOKEN] = token.trim()
+        }
+    }
+
+    suspend fun updateLocalApiKey(provider: String, apiKey: String) {
+        val cleaned = apiKey.trim()
+        context.gcDataStore.edit {
+            when (provider) {
+                "google" -> it[Keys.LOCAL_GEMINI_KEY] = cleaned
+                "openai" -> it[Keys.LOCAL_OPENAI_KEY] = cleaned
+                "anthropic" -> it[Keys.LOCAL_ANTHROPIC_KEY] = cleaned
+            }
         }
     }
 

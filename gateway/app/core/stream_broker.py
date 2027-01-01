@@ -29,14 +29,15 @@ ADAPTERS: dict[str, ProviderAdapter] = {
 
 
 MODEL_CATALOG: list[dict] = [
-    {"provider": "google-sub", "model": "gemini-sub-default", "label": "Gemini Auto (Subscription)", "tier": "Subscription", "context": "1M"},
-    {"provider": "google-sub", "model": "gemini-2.5-pro", "label": "Gemini Pro", "tier": "Subscription", "context": "1M"},
-    {"provider": "google-sub", "model": "gemini-3.5-flash", "label": "Gemini Flash", "tier": "Subscription", "context": "1M"},
-    {"provider": "google-sub", "model": "gemini-3.1-flash-lite", "label": "Gemini Flash-Lite", "tier": "Subscription", "context": "1M"},
-    {"provider": "openai-sub", "model": "codex-sub-default", "label": "Codex Pro", "tier": "Subscription", "context": "200K+"},
-    {"provider": "google", "model": "gemini-4-neon", "label": "Neon High", "tier": "API", "context": "1M"},
-    {"provider": "google", "model": "gemini-4-carbon", "label": "Gemini 4 Carbon", "tier": "API", "context": "1M"},
-    {"provider": "google", "model": "gemini-helium", "label": "Gemini Helium", "tier": "API", "context": "1M"},
+    {"provider": "google-sub", "model": "agy-default", "label": "Neon High (Subscription)", "tier": "Subscription", "context": "1M"},
+    {"provider": "google-sub", "model": "gemini-4-neon", "label": "Gemini 4 Neon", "tier": "Subscription", "context": "1M"},
+    {"provider": "google-sub", "model": "gemini-4-carbon", "label": "Gemini 4 Carbon", "tier": "Subscription", "context": "1M"},
+    {"provider": "google-sub", "model": "gemini-helium", "label": "Gemini Helium", "tier": "Subscription", "context": "1M"},
+    {"provider": "google-sub", "model": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "tier": "Subscription", "context": "1M"},
+    {"provider": "openai-sub", "model": "codex-sub-default", "label": "Codex Pro (OpenAI Plus/Pro)", "tier": "Subscription", "context": "200K+"},
+    {"provider": "google", "model": "gemini-4-neon", "label": "Neon High (API)", "tier": "API", "context": "1M"},
+    {"provider": "google", "model": "gemini-4-carbon", "label": "Gemini 4 Carbon (API)", "tier": "API", "context": "1M"},
+    {"provider": "google", "model": "gemini-helium", "label": "Gemini Helium (API)", "tier": "API", "context": "1M"},
     {"provider": "google", "model": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite", "tier": "API", "context": "1M"},
     {"provider": "openai", "model": "gpt-5", "label": "GPT-5", "tier": "API", "context": "1M"},
     {"provider": "openai", "model": "gpt-4.1", "label": "OpenAI GPT-4.1", "tier": "API", "context": "1M"},

@@ -11,25 +11,36 @@ from app.providers.base import ProviderAdapter, ProviderEvent
 
 
 class GeminiSubCliAdapter(ProviderAdapter):
-    """Official `@google/gemini-cli` subscription adapter (OAuth Google login — zero cookie scraping)."""
+    """Official Google Subscription CLI adapter:
+    - Primary: Official Google Antigravity CLI (`agy -p ... --output-format stream-json`, OAuth subscription)
+    - Fallback: Official `@google/gemini-cli` (`--skip-trust`, when GEMINI_API_KEY/GCP project is configured)
+    Zero cookie scraping, zero undocumented RPCs.
+    """
 
     provider_id = "google-sub"
 
-    def _binary(self) -> str | None:
+    def _agy_binary(self) -> str | None:
+        return resolve_cli_exe(settings.agy_cli_bin)
+
+    def _gemini_binary(self) -> str | None:
         return resolve_cli_exe(settings.gemini_cli_bin)
 
     def status(self) -> dict:
-        exe = self._binary()
+        agy = self._agy_binary()
+        gem = self._gemini_binary()
+        exe = agy or gem
+        label = "Google AI Subscription (agy OAuth)" if agy else "Google Subscription (gemini-cli)"
+        hint = (
+            "Ready via official Antigravity CLI (agy)."
+            if agy
+            else ("Installed via gemini-cli." if gem else "Install Antigravity CLI (`agy`) to use Google AI Pro/Ultra.")
+        )
         return {
             "provider": self.provider_id,
-            "label": "Google Subscription (gemini-cli OAuth)",
+            "label": label,
             "available": exe is not None,
             "binary": exe or "",
-            "setup_hint": (
-                "Ready via official @google/gemini-cli."
-                if exe
-                else "Run .\\scripts\\install_subscription_clis.ps1 then sign in once with `gemini`."
-            ),
+            "setup_hint": hint,
         }
 
     async def stream(
@@ -39,20 +50,21 @@ class GeminiSubCliAdapter(ProviderAdapter):
         conversation_id: str,
         previous_interaction_id: str | None = None,
     ) -> AsyncIterator[ProviderEvent]:
-        exe = self._binary()
-        if not exe:
+        agy = self._agy_binary()
+        if agy:
+            async for evt in self._stream_agy(agy, compiled, model):
+                yield evt
+            return
+
+        gem = self._gemini_binary()
+        if not gem:
             yield ProviderEvent(
                 "error",
-                {
-                    "message": (
-                        "Official @google/gemini-cli is not installed on this workstation. "
-                        "Run scripts\\install_subscription_clis.ps1 and complete Google OAuth login with `gemini`."
-                    )
-                },
+                {"message": "Neither `agy` nor `gemini` CLI is installed on this workstation."},
             )
             return
 
-        cmd = [exe, "--output-format", "stream-json"]
+        cmd = [gem, "--skip-trust", "--output-format", "stream-json"]
         if model and model not in {"default", "gemini-sub-default"}:
             cmd.extend(["-m", model])
         cmd.extend(["-p", "Respond to the full compiled context provided on stdin."])
@@ -64,13 +76,11 @@ class GeminiSubCliAdapter(ProviderAdapter):
             stderr=asyncio.subprocess.PIPE,
         )
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-
         try:
             proc.stdin.write(compiled.flat_prompt.encode("utf-8"))
             await proc.stdin.drain()
             proc.stdin.close()
-
-            emitted_any = False
+            emitted = False
             while True:
                 line_bytes = await proc.stdout.readline()
                 if not line_bytes:
@@ -81,28 +91,89 @@ class GeminiSubCliAdapter(ProviderAdapter):
                 try:
                     evt = json.loads(line)
                     etype = evt.get("type") or evt.get("event")
-                    if etype in {"message", "delta", "content"}:
-                        role = evt.get("role", "assistant")
-                        if role == "assistant":
-                            text = evt.get("content") or evt.get("text") or evt.get("delta") or ""
-                            if isinstance(text, str) and text:
-                                emitted_any = True
-                                yield ProviderEvent("text.delta", {"delta": text})
-                    elif etype in {"result", "done"}:
+                    if etype in {"message", "delta", "content"} and evt.get("role", "assistant") == "assistant":
+                        text = evt.get("content") or evt.get("text") or evt.get("delta") or ""
+                        if isinstance(text, str) and text:
+                            emitted = True
+                            yield ProviderEvent("text.delta", {"delta": text})
+                    elif etype in {"result", "done"} and not emitted:
                         text = evt.get("response") or evt.get("text") or ""
-                        if isinstance(text, str) and text and not emitted_any:
-                            emitted_any = True
+                        if isinstance(text, str) and text:
+                            emitted = True
                             yield ProviderEvent("text.delta", {"delta": text})
                 except json.JSONDecodeError:
-                    emitted_any = True
+                    emitted = True
                     yield ProviderEvent("text.delta", {"delta": line + "\n"})
+            rc = await proc.wait()
+            if rc != 0 and not emitted:
+                err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
+                yield ProviderEvent("error", {"message": err_txt or f"CLI exited with code {rc}."})
+        finally:
+            if proc.returncode is None:
+                proc.terminate()
+
+    async def _stream_agy(
+        self,
+        exe: str,
+        compiled: CompiledContext,
+        model: str,
+    ) -> AsyncIterator[ProviderEvent]:
+        cmd = [exe, "--output-format", "stream-json"]
+        if model and model not in {"default", "gemini-sub-default", "agy-default"}:
+            cmd.extend(["--model", model])
+        # Pass prompt concisely via -p using stdin content or bounded prompt argument
+        cmd.extend(["-p", compiled.flat_prompt[:28000]])
+
+        proc = await asyncio.create_subprocess_exec(
+            *build_cli_argv(cmd[0], cmd[1:]),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+
+        emitted = False
+        try:
+            while True:
+                line_bytes = await proc.stdout.readline()
+                if not line_bytes:
+                    break
+                line = line_bytes.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    evt = json.loads(line)
+                except json.JSONDecodeError:
+                    emitted = True
+                    yield ProviderEvent("text.delta", {"delta": line + "\n"})
+                    continue
+
+                etype = evt.get("event") or evt.get("type")
+                if etype == "step_update":
+                    upd = evt.get("step_update") or {}
+                    delta = upd.get("text_delta") or ""
+                    if isinstance(delta, str) and delta:
+                        emitted = True
+                        yield ProviderEvent("text.delta", {"delta": delta})
+                elif etype == "result":
+                    res = evt.get("result") or {}
+                    if res.get("status") == "ERROR" and res.get("error"):
+                        yield ProviderEvent("error", {"message": str(res["error"])})
+                        return
+                    resp_text = res.get("response") or ""
+                    if isinstance(resp_text, str) and resp_text and not emitted:
+                        emitted = True
+                        yield ProviderEvent("text.delta", {"delta": resp_text})
 
             rc = await proc.wait()
-            if rc != 0 and not emitted_any:
+            if rc != 0 and not emitted:
                 err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
                 yield ProviderEvent(
                     "error",
-                    {"message": err_txt or f"gemini CLI exited with code {rc}. Ensure you ran `gemini` to sign in."},
+                    {
+                        "message": err_txt
+                        or "Not signed in to Google Antigravity CLI yet. Open Settings → Manage account → Sign in with Google."
+                    },
                 )
         finally:
             if proc.returncode is None:

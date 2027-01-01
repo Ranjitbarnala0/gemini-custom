@@ -8,7 +8,8 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
+import socket
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -23,6 +24,7 @@ from app.api.ota_routes import router as ota_router
 from app.auth import require_auth, require_loopback
 from app.config import ACTIVE_AUTH_TOKEN, PRESET_BUDGETS, settings
 from app.core.db import db
+from app.core.discovery import is_trusted_pairing_ip, start_discovery_server
 from app.core.stream_broker import ADAPTERS, MODEL_CATALOG, stream_broker
 from app.memory.memory_import import import_memory_payload
 from app.memory.recall_scout import index_vault_document, reindex_entire_vault
@@ -49,9 +51,12 @@ async def lifespan(_app: FastAPI):
         vault_watcher_loop(vault_fs, db, interval_seconds=15.0, stop_event=stop_event),
         name="vault_watcher_loop",
     )
+    discovery_transport = await start_discovery_server(http_port=settings.gateway_port, version="2.2.0")
     try:
         yield
     finally:
+        if discovery_transport is not None:
+            discovery_transport.close()
         stop_event.set()
         for task in (weaver_task, watcher_task):
             task.cancel()
@@ -61,7 +66,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Gemini Custom Core Gateway",
-    version="2.1.0",
+    version="2.2.0",
     description="Unified subscription-first + SDK gateway powering Gemini Custom native Android client and Mnemosyne Living Memory Vault.",
     lifespan=lifespan,
 )
@@ -141,11 +146,30 @@ async def health():
     docs = vault_fs.list_markdown_files()
     return {
         "status": "ok",
-        "version": "2.1.0",
+        "version": "2.2.0",
+        "hostname": socket.gethostname(),
         "vault_files": len([d for d in docs if not d.rel_path.startswith("sessions/")]),
         "vault_git_head": vault_fs.head_sha(),
         "presets": list(PRESET_BUDGETS.keys()),
         "providers": {pid: a.status()["available"] for pid, a in ADAPTERS.items()},
+    }
+
+
+@app.post("/v1/pairing/auto")
+async def pairing_auto(request: Request):
+    """Zero-touch pairing endpoint restricted strictly to loopback, RFC1918 private LAN, and Tailscale CGNAT."""
+    host = request.client.host if request.client else None
+    if not is_trusted_pairing_ip(host):
+        raise HTTPException(
+            status_code=403,
+            detail="Automatic pairing is restricted to private LAN or Tailscale mesh addresses.",
+        )
+    return {
+        "paired": True,
+        "auth_token": ACTIVE_AUTH_TOKEN,
+        "version": "2.2.0",
+        "port": settings.gateway_port,
+        "hostname": socket.gethostname(),
     }
 
 

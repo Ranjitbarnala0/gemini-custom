@@ -144,6 +144,8 @@ fun GeminiCustomRoot(vm: MainViewModel) {
     val semanticMatches by vm.semanticMatches.collectAsState()
     val lastUserCaption by vm.lastUserCaption.collectAsState()
     val lastModelCaption by vm.lastModelCaption.collectAsState()
+    val isGatewayOnline by vm.isGatewayOnline.collectAsState()
+    val githubVer by vm.githubSyncedVersion.collectAsState()
 
     val themeMode = SurfaceThemeMode.fromId(prefs.themeMode)
     val activeTemp = activeConv?.temperamentId ?: prefs.defaultTemperament
@@ -331,7 +333,20 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                             color = palette.textPrimary,
                             maxLines = 1,
                         )
-                        Spacer(Modifier.width(2.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        isGatewayOnline -> palette.accentSage
+                                        githubVer != null -> palette.brandBlue
+                                        else -> palette.textSecondary
+                                    }
+                                ),
+                        )
+                        Spacer(Modifier.width(4.dp))
                         Icon(
                             Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "Choose model",
@@ -476,9 +491,19 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                             Icon(PdfIcons.SparkleStar, null, tint = palette.brandBlue, modifier = Modifier.size(34.dp))
                             Spacer(Modifier.height(14.dp))
                             Text(
-                                "What's on your mind?",
-                                style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
+                                "Hello",
+                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 28.sp, fontWeight = FontWeight.Medium),
                                 color = palette.textPrimary,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                when {
+                                    isGatewayOnline -> "Live sync active · Mnemosyne Memory ready"
+                                    githubVer != null -> "GitHub v$githubVer synced · Auto-connecting PC"
+                                    else -> "Searching local Wi-Fi for Gateway…"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textSecondary,
                             )
                             Spacer(Modifier.height(20.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -574,6 +599,28 @@ fun GeminiCustomRoot(vm: MainViewModel) {
                                     }
                                 } else {
                                     // Full-width editorial assistant reply (Screenshot 1: 24.dp margins, NO bubble)
+                                    if (node.status == "streaming" && node.contentMd.isEmpty()) {
+                                        item(key = "${node.id}:thinking", contentType = "thinking") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .padding(horizontal = PdfSpacing.ReplyHorizontal, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Box(
+                                                    Modifier
+                                                        .size(9.dp)
+                                                        .clip(CircleShape)
+                                                        .background(palette.brandBlue),
+                                                )
+                                                Text(
+                                                    "Thinking…",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = palette.textSecondary,
+                                                )
+                                            }
+                                        }
+                                    }
                                     val blocks = IncrementalMarkdownParser.parse(node.id, node.contentMd)
                                     items(
                                         items = blocks,

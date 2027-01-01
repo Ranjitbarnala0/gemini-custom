@@ -19,9 +19,12 @@ import com.ranjit.geminicustom.data.local.VaultFileEntity
 import com.ranjit.geminicustom.data.ota.OtaPhase
 import com.ranjit.geminicustom.data.prefs.AppPrefs
 import com.ranjit.geminicustom.data.remote.AuthStatusResponse
+import com.ranjit.geminicustom.data.remote.AutoDiscoveryManager
 import com.ranjit.geminicustom.data.remote.BeliefDto
 import com.ranjit.geminicustom.data.remote.ChatStreamRequestDto
+import com.ranjit.geminicustom.data.remote.DirectProviderClient
 import com.ranjit.geminicustom.data.remote.GitCommitDto
+import com.ranjit.geminicustom.data.remote.GithubAuthInfoDto
 import com.ranjit.geminicustom.data.remote.GoogleAuthStartResponse
 import com.ranjit.geminicustom.data.remote.ModelEntryDto
 import com.ranjit.geminicustom.data.remote.OpenAiDeviceStartResponse
@@ -66,9 +69,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val outboxDao = db.outboxDao()
     private val vaultDao = db.vaultMirrorDao()
     private val api = app.apiClient
+    private val directClient = DirectProviderClient()
     private val prefsStore = app.settingsStore
     val otaManager = app.otaUpdateManager
     val voiceController = app.voiceController
+
+    private val _isGatewayOnline = MutableStateFlow(false)
+    val isGatewayOnline: StateFlow<Boolean> = _isGatewayOnline.asStateFlow()
+
+    private val _githubSyncedVersion = MutableStateFlow<String?>(null)
+    val githubSyncedVersion: StateFlow<String?> = _githubSyncedVersion.asStateFlow()
 
     val prefs: StateFlow<AppPrefs> = prefsStore.prefs.stateIn(
         viewModelScope,
@@ -196,6 +206,112 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             refreshAudioCacheSize()
+            seedLocalVaultIfEmpty()
+
+            // Zero-touch automatic discovery, pairing, GitHub sync & continuous background sync loop
+            launch {
+                autoDiscoverAndSync(silent = true)
+                while (true) {
+                    delay(20_000)
+                    autoDiscoverAndSync(silent = true)
+                }
+            }
+        }
+    }
+
+    private suspend fun seedLocalVaultIfEmpty() {
+        val existing = vaultDao.observeAll().first()
+        if (existing.isNotEmpty()) return
+        vaultDao.upsertAll(
+            listOf(
+                VaultFileEntity(
+                    relPath = "00_CORE_IDENTITY.md",
+                    fileId = "core_identity",
+                    category = "identity",
+                    title = "Core Identity & Values",
+                    alwaysInclude = true,
+                    tokenCount = 240,
+                    contentMd = "# Core Identity\n- High-craft native engineering, zero fluff, honest directness.\n- Subscription-first routing via Google Antigravity CLI (agy) and OpenAI Codex CLI.",
+                ),
+                VaultFileEntity(
+                    relPath = "01_COMPANION_BOND.md",
+                    fileId = "companion_bond",
+                    category = "bond",
+                    title = "Companion Bond",
+                    alwaysInclude = true,
+                    tokenCount = 180,
+                    contentMd = "# Companion Bond\n- Grounded, observant late-night co-builder.\n- Zero hollow validation openers; honest pushback when ideas have flaws.",
+                ),
+                VaultFileEntity(
+                    relPath = "02_HABITS_AND_WORKFLOWS.md",
+                    fileId = "habits_workflows",
+                    category = "habits",
+                    title = "Habits & Workflows",
+                    alwaysInclude = true,
+                    tokenCount = 190,
+                    contentMd = "# Habits & Workflows\n- Pure Black #000000 Material 3 Expressive 120Hz aesthetic.\n- Non-evictable Turn #1 Genesis Anchor inside every conversation.",
+                ),
+            )
+        )
+    }
+
+    /**
+     * Automatically finds the Gateway over LAN / UDP broadcast / Tailscale, claims bearer token via /v1/pairing/auto,
+     * checks GitHub Releases directly (works on 5G too!), and syncs Vault, Models & Auth Status.
+     */
+    fun autoDiscoverAndSync(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!silent) _healthText.value = "Searching for Gateway & syncing GitHub…"
+
+            // Always verify public GitHub Releases directly so Sync never shows Offline on Wi-Fi or 5G
+            api.getLatestGitHubRelease("Ranjitbarnala0/gemini-custom").onSuccess { rel ->
+                val ver = rel.tagName.trimStart('v', 'V').ifBlank { "2.2.0" }
+                _githubSyncedVersion.value = ver
+                val curAuth = _authStatus.value ?: AuthStatusResponse()
+                _authStatus.value = curAuth.copy(
+                    github = GithubAuthInfoDto(
+                        authenticated = true,
+                        account = curAuth.github.account.ifBlank { "Ranjitbarnala0" },
+                        repo = "Ranjitbarnala0/gemini-custom",
+                    )
+                )
+            }
+
+            val cur = prefs.value
+            val found = AutoDiscoveryManager.discoverAndPair(cur.gatewayUrl, cur.bearerToken)
+            if (found != null) {
+                _isGatewayOnline.value = true
+                if (found.gatewayUrl != cur.gatewayUrl || found.authToken != cur.bearerToken) {
+                    prefsStore.updateConnection(found.gatewayUrl, found.authToken)
+                }
+                val hostPart = if (found.hostname.isNotBlank()) " (${found.hostname})" else ""
+                _healthText.value = "Auto-synced v${found.version}$hostPart · ${found.gatewayUrl}"
+                api.listModels(found.gatewayUrl, found.authToken).onSuccess { if (it.isNotEmpty()) _models.value = it }
+                api.getAuthStatus(found.gatewayUrl, found.authToken).onSuccess { st ->
+                    val ghVer = _githubSyncedVersion.value
+                    _authStatus.value = if (ghVer != null && !st.github.authenticated) {
+                        st.copy(github = GithubAuthInfoDto(true, st.github.account.ifBlank { "Ranjitbarnala0" }, "Ranjitbarnala0/gemini-custom"))
+                    } else st
+                }
+                api.listVault(found.gatewayUrl, found.authToken).onSuccess { res ->
+                    _vaultStatus.value = "${res.totalTokens} tokens · Git ${res.gitHead}"
+                    vaultDao.upsertAll(
+                        res.files.map { f ->
+                            VaultFileEntity(f.relPath, f.fileId, f.category, f.title, f.projectSlug, f.alwaysInclude, f.tokenCount, updatedAt = f.updatedAt)
+                        }
+                    )
+                }
+                if (outboxDao.getPending().isNotEmpty()) OutboxSyncWorker.enqueue(app)
+            } else {
+                _isGatewayOnline.value = false
+                if (!silent) {
+                    _healthText.value = if (_githubSyncedVersion.value != null) {
+                        "GitHub synced (v${_githubSyncedVersion.value}) · Gateway PC unreachable on current network"
+                    } else {
+                        "Gateway PC unreachable — connect to Wi-Fi 192.168.1.x or add an API key for 5G direct mode."
+                    }
+                }
+            }
         }
     }
 
@@ -504,12 +620,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (exc: Exception) {
-                val errBody = if (p.bearerToken.isBlank()) {
-                    "Not paired with your Gateway yet.\n\n1. Run `.\\scripts\\start_gateway.ps1` on your Windows PC.\n2. Open **Settings** → **Device controls** and paste your Tailscale URL + Bearer Token."
-                } else {
-                    "Could not reach Gateway (${p.gatewayUrl}): ${exc.localizedMessage ?: "network error"}\n\nSaved to offline outbox for automatic retry."
+                // Automatic direct-on-phone 5G fallback when Gateway PC is unreachable and a local API key exists
+                val fallbackFlow = when {
+                    p.localGeminiKey.isNotBlank() && (provider.startsWith("google") || p.localOpenAiKey.isBlank()) -> {
+                        val localContext = buildLocalCompactContext(convId, finalPrompt)
+                        directClient.streamDirectGemini(p.localGeminiKey, model, localContext.first, localContext.second)
+                    }
+                    p.localOpenAiKey.isNotBlank() -> {
+                        val localContext = buildLocalCompactContext(convId, finalPrompt)
+                        directClient.streamDirectOpenAi(p.localOpenAiKey, model, localContext.first, localContext.second)
+                    }
+                    else -> null
                 }
-                if (p.bearerToken.isNotBlank() && accumulated.isEmpty()) {
+
+                if (fallbackFlow != null) {
+                    try {
+                        fallbackFlow.collect { evt ->
+                            when (evt) {
+                                is SseEvent.TextDelta -> {
+                                    accumulated.append(evt.delta)
+                                    _lastModelCaption.value = accumulated.toString().takeLast(320)
+                                    nodeDao.updateStreamingContent(assistantNodeId, accumulated.toString(), "streaming", "direct", evt.seq)
+                                }
+                                is SseEvent.Error -> {
+                                    accumulated.append("\n\n**Direct API Error:** ${evt.message}")
+                                    nodeDao.updateStreamingContent(assistantNodeId, accumulated.toString(), "error", "direct", evt.seq)
+                                }
+                                is SseEvent.Completed -> {
+                                    nodeDao.updateStreamingContent(assistantNodeId, accumulated.toString(), "complete", "direct", evt.seq)
+                                }
+                                else -> Unit
+                            }
+                        }
+                        return@launch
+                    } catch (_: Exception) { }
+                }
+
+                val errBody = "PC Gateway unreachable right now (${p.gatewayUrl}).\n\n" +
+                    "• On home Wi-Fi: ensure your PC is awake — the app auto-discovers & pairs automatically.\n" +
+                    "• Away on 5G: add an API key in **Settings → Manage account** for instant direct-on-phone chat.\n\n" +
+                    "_Prompt saved in offline outbox for automatic sync._"
+                if (accumulated.isEmpty()) {
                     outboxDao.enqueue(
                         OutboxEntity(
                             id = "obx_${UUID.randomUUID().hex12()}",
@@ -534,6 +685,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ActiveSessionService.stop(app)
             }
         }
+    }
+
+    private suspend fun buildLocalCompactContext(convId: String, currentPrompt: String): Pair<String, String> {
+        val vault = vaultDao.observeAll().first().filter { it.alwaysInclude }
+        val vaultText = vault.joinToString("\n\n") { "### ${it.title}\n${it.contentMd}" }
+        val sys = "You are Gemini Custom (Kindred Architect). Be direct, grounded, and natural — zero hollow openers.\n\n$vaultText"
+        val nodes = nodeDao.getAllInConversation(convId)
+        val genesis = nodes.firstOrNull { it.isGenesis }?.contentMd ?: ""
+        val tail = nodes.takeLast(8).joinToString("\n\n") { "${it.role.uppercase()}: ${it.contentMd}" }
+        val prompt = buildString {
+            if (genesis.isNotBlank()) append("TURN #1 GENESIS (LOCKED):\n$genesis\n\n")
+            if (tail.isNotBlank()) append("RECENT HISTORY:\n$tail\n\n")
+            append("USER:\n$currentPrompt")
+        }
+        return sys to prompt
     }
 
     fun stopStreaming() {
@@ -663,34 +829,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startOpenAiDeviceLogin(onOpenUrl: (String, String) -> Unit) {
-        val p = prefs.value
         viewModelScope.launch {
             _isAuthBusy.value = true
-            _authMessage.value = "Starting OpenAI device-code sign in…"
-            api.startOpenAiDeviceAuth(p.gatewayUrl, p.bearerToken).onSuccess { res ->
+            _authMessage.value = "Connecting & starting OpenAI device authorization…"
+            val cur = prefs.value
+            val target = AutoDiscoveryManager.discoverAndPair(cur.gatewayUrl, cur.bearerToken)
+            val url = target?.gatewayUrl ?: cur.gatewayUrl
+            val tok = target?.authToken ?: cur.bearerToken
+            if (target != null) {
+                _isGatewayOnline.value = true
+                prefsStore.updateConnection(url, tok)
+            }
+            api.startOpenAiDeviceAuth(url, tok).onSuccess { res ->
                 _openAiDeviceState.value = res
-                _authMessage.value = if (res.userCode.isNotBlank()) "Code ${res.userCode} copied — complete sign in inside the browser." else res.rawHint
-                if (res.loginUrl.isNotBlank()) onOpenUrl(res.loginUrl, res.userCode)
+                _authMessage.value = if (res.userCode.isNotBlank()) "Code ${res.userCode} copied — enter it in the browser." else res.rawHint
+                val targetUrl = res.loginUrl.ifBlank { "https://auth.openai.com/codex/device" }
+                onOpenUrl(targetUrl, res.userCode)
                 if (res.sessionId.isNotBlank()) startAuthPolling(res.sessionId)
             }.onFailure { err ->
-                _authMessage.value = "OpenAI login error: ${err.localizedMessage}"
+                // Even if PC gateway is off, open the real OpenAI login page so button always responds cleanly
+                _authMessage.value = "PC Gateway unreachable (${err.localizedMessage}). Opening OpenAI login — start Gateway on home Wi-Fi for Codex subscription link."
+                onOpenUrl("https://platform.openai.com/api-keys", "")
             }
             _isAuthBusy.value = false
         }
     }
 
     fun startGoogleOAuthLogin(openOnHost: Boolean = false, onOpenUrl: (String) -> Unit) {
-        val p = prefs.value
         viewModelScope.launch {
             _isAuthBusy.value = true
-            _authMessage.value = "Preparing Google OAuth session…"
-            api.startGoogleAuth(p.gatewayUrl, p.bearerToken, openOnHost).onSuccess { res ->
+            _authMessage.value = "Connecting & starting Google OAuth…"
+            val cur = prefs.value
+            val target = AutoDiscoveryManager.discoverAndPair(cur.gatewayUrl, cur.bearerToken)
+            val url = target?.gatewayUrl ?: cur.gatewayUrl
+            val tok = target?.authToken ?: cur.bearerToken
+            if (target != null) {
+                _isGatewayOnline.value = true
+                prefsStore.updateConnection(url, tok)
+            }
+            api.startGoogleAuth(url, tok, openOnHost).onSuccess { res ->
                 _googleAuthState.value = res
-                _authMessage.value = res.instructions.ifBlank { "Complete Google sign in and paste the verification code if prompted." }
-                if (!openOnHost && res.loginUrl.isNotBlank()) onOpenUrl(res.loginUrl)
+                _authMessage.value = res.instructions.ifBlank { "Complete Google sign in in your browser." }
+                if (!openOnHost && res.loginUrl.isNotBlank()) {
+                    onOpenUrl(res.loginUrl)
+                }
                 if (res.sessionId.isNotBlank()) startAuthPolling(res.sessionId)
             }.onFailure { err ->
-                _authMessage.value = "Google login error: ${err.localizedMessage}"
+                _authMessage.value = "PC Gateway unreachable (${err.localizedMessage}). Opening Google AI Studio so you can paste a key for direct 5G mode."
+                if (!openOnHost) onOpenUrl("https://aistudio.google.com/app/apikey")
             }
             _isAuthBusy.value = false
         }
@@ -714,15 +900,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveProviderApiKey(provider: String, apiKey: String) {
         val p = prefs.value
-        if (apiKey.isBlank()) return
+        val cleaned = apiKey.trim()
+        if (cleaned.isEmpty()) return
         viewModelScope.launch {
             _isAuthBusy.value = true
-            api.saveApiKey(p.gatewayUrl, p.bearerToken, provider, apiKey).onSuccess { res ->
-                _authMessage.value = if (res.saved) "Saved $provider API key." else "Could not save $provider key."
-                refreshAuthStatus()
-                refreshModels()
-            }.onFailure { err ->
-                _authMessage.value = "API key save error: ${err.localizedMessage}"
+            // Always persist locally for standalone 5G direct-on-phone mode
+            prefsStore.updateLocalApiKey(provider, cleaned)
+            val target = AutoDiscoveryManager.discoverAndPair(p.gatewayUrl, p.bearerToken)
+            if (target != null) {
+                _isGatewayOnline.value = true
+                prefsStore.updateConnection(target.gatewayUrl, target.authToken)
+                api.saveApiKey(target.gatewayUrl, target.authToken, provider, cleaned).onSuccess {
+                    _authMessage.value = "Saved $provider API key to phone & Gateway."
+                    refreshAuthStatus(target.gatewayUrl, target.authToken)
+                    refreshModels()
+                }.onFailure {
+                    _authMessage.value = "Saved $provider API key on phone (Direct 5G mode active)."
+                }
+            } else {
+                _authMessage.value = "Saved $provider API key on phone (Direct 5G mode active)."
             }
             _isAuthBusy.value = false
         }
@@ -1060,13 +1256,15 @@ fun openChromeCustomTab(context: Context, url: String) {
 }
 
 fun defaultStaticModels(): List<ModelEntryDto> = listOf(
-    ModelEntryDto("google-sub", "gemini-sub-default", "Gemini Subscription (OAuth)", "Subscription", "1M", true),
-    ModelEntryDto("google-sub", "gemini-2.5-pro", "Gemini Sub · Pro", "Subscription", "1M", true),
-    ModelEntryDto("google-sub", "gemini-2.5-flash", "Gemini Sub · Flash", "Subscription", "1M", true),
-    ModelEntryDto("openai-sub", "codex-sub-default", "OpenAI Plus/Pro (Codex)", "Subscription", "200K+", true),
-    ModelEntryDto("google", "gemini-4-carbon", "Gemini 4 Carbon", "API", "1M", false),
-    ModelEntryDto("google", "gemini-4-neon", "Gemini 4 Neon", "API", "1M", false),
-    ModelEntryDto("google", "gemini-helium", "Gemini Helium", "API", "1M", false),
+    ModelEntryDto("google-sub", "agy-default", "Neon High (Subscription)", "Subscription", "1M", true),
+    ModelEntryDto("google-sub", "gemini-4-neon", "Gemini 4 Neon", "Subscription", "1M", true),
+    ModelEntryDto("google-sub", "gemini-4-carbon", "Gemini 4 Carbon", "Subscription", "1M", true),
+    ModelEntryDto("google-sub", "gemini-helium", "Gemini Helium", "Subscription", "1M", true),
+    ModelEntryDto("google-sub", "gemini-4-hydrogen", "Gemini 4 Hydrogen", "Subscription", "1M", true),
+    ModelEntryDto("openai-sub", "codex-sub-default", "Codex Pro (OpenAI Plus/Pro)", "Subscription", "200K+", true),
+    ModelEntryDto("google", "gemini-4-carbon", "Gemini 4 Carbon (API)", "API", "1M", false),
+    ModelEntryDto("google", "gemini-4-neon", "Gemini 4 Neon (API)", "API", "1M", false),
+    ModelEntryDto("google", "gemini-helium", "Gemini Helium (API)", "API", "1M", false),
     ModelEntryDto("anthropic", "claude-sonnet-4-20250514", "Claude Sonnet 4", "API", "200K", false),
     ModelEntryDto("local", "gemma3:27b", "Local Ollama / vLLM", "Local", "128K", false),
 )

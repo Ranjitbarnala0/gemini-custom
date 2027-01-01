@@ -9,11 +9,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 def resolve_cli_exe(name: str) -> str | None:
-    """Resolve CLI binary via PATH first, then Windows %APPDATA%\\npm fallback."""
+    """Resolve CLI binary via PATH first, then Windows %LOCALAPPDATA%\\agy\\bin and %APPDATA%\\npm."""
     found = shutil.which(name)
     if found:
         return found
     if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app and name.lower() in {"agy", "agy.exe"}:
+            cand = Path(local_app) / "agy" / "bin" / "agy.exe"
+            if cand.exists():
+                return str(cand)
         appdata = os.environ.get("APPDATA", "")
         if appdata:
             npm_dir = Path(appdata) / "npm"
@@ -65,6 +70,7 @@ class Settings(BaseSettings):
     local_llm_model: str = "gemma3:27b"
 
     # Official Vendor Subscription CLI binaries
+    agy_cli_bin: str = "agy"
     gemini_cli_bin: str = "gemini"
     codex_cli_bin: str = "codex"
 
